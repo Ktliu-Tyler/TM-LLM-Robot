@@ -8,11 +8,12 @@ import time
 from collections import deque
 
 OUTPUT = threading.Lock()
+PROTOCOL_OUT = sys.stdout
 
 
 def emit(phase, **fields):
     with OUTPUT:
-        print(json.dumps(dict(phase=phase, **fields), ensure_ascii=False), flush=True)
+        print(json.dumps(dict(phase=phase, **fields), ensure_ascii=False), file=PROTOCOL_OUT, flush=True)
 
 
 class AudioInput:
@@ -24,8 +25,11 @@ class AudioInput:
         self.seq = self.wake_seq = self.wake_at = 0
         self.enabled = False
         self.error = None
+        self.last_telemetry = self.last_hit = 0
+        self.hit_count = 0
+        self.source = os.getenv("PROJECT_A_VOICE_SOURCE", "RDPSource")
         self.proc = subprocess.Popen(["parec", "--raw", "--latency-msec=100", "--format=s16le", "--channels=1",
-            "--rate=16000", "--device", os.getenv("PROJECT_A_VOICE_SOURCE", "RDPSource")], stdout=subprocess.PIPE)
+            "--rate=16000", "--device", self.source], stdout=subprocess.PIPE)
         threading.Thread(target=self.read, daemon=True).start()
 
     def enable_wake(self, enabled):
@@ -44,6 +48,8 @@ class AudioInput:
                     self.frames.append((self.seq, raw))
                     self.condition.notify_all()
                 samples = self.np.frombuffer(raw, dtype="<i2").astype(self.np.float32)/32768
+                rms = float(self.np.sqrt(self.np.mean(samples*samples)))
+                peak = float(self.np.max(self.np.abs(samples)))
                 with self.kws_lock:
                     if self.enabled and self.spotter.accept(samples):
                         self.enabled = False
@@ -51,7 +57,19 @@ class AudioInput:
                         # Do not feed the tail of the wake word back to Chinese ASR.
                         # Frames after detection are retained while playback stops.
                         self.wake_seq = self.seq
-                        emit("wake", keyword="Jarvis")
+                        self.last_hit = time.time()
+                        self.hit_count += 1
+                        emit("wake", keyword=self.spotter.keyword)
+                    if time.monotonic()-self.last_telemetry >= 0.5:
+                        self.last_telemetry = time.monotonic()
+                        emit("telemetry", source=self.source, keyword=self.spotter.keyword,
+                             rms=round(rms, 6), peak=round(peak, 6),
+                             dbfs=round(20*float(self.np.log10(max(rms, 1e-6))), 1),
+                             voice_rms_threshold=float(os.getenv("PROJECT_A_VOICE_RMS", "0.012")),
+                             wake_threshold=self.spotter.threshold, keyword_boost=1.5,
+                             confidence=None, kws_enabled=self.enabled, audio_frames=self.seq,
+                             decode_steps=self.spotter.decode_steps, hit_count=self.hit_count,
+                             last_hit=self.last_hit, last_tokens=self.spotter.last_tokens)
         except Exception as error:
             self.error = str(error)
             emit("error", error=self.error)

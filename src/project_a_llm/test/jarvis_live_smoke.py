@@ -16,6 +16,8 @@ from urllib.request import Request, urlopen
 
 
 def main():
+    wake_name = os.getenv("PROJECT_A_TEST_WAKE_NAME", "Jarvis")
+    wake_threshold = float(os.getenv("PROJECT_A_TEST_WAKE_THRESHOLD", "0.25"))
     root = Path(__file__).resolve().parents[3]
     modules, processes, logs = [], [], []
     with tempfile.TemporaryDirectory(prefix="jarvis-smoke-") as folder:
@@ -39,7 +41,7 @@ foreach ($item in $items) {
  } finally { $v.Dispose() }
 }
 '''
-            fixtures = [("wake", "Jarvis", "en-US"), ("query", "我的筆在哪裡？", "zh-TW"),
+            fixtures = [("wake", wake_name, "en-US"), ("query", "我的筆在哪裡？", "zh-TW"),
                         ("followup", "那它的預設歸位位置呢？", "zh-TW"), ("end", "任務結束", "zh-TW")]
             payload = [{"text": text, "culture": culture, "path": subprocess.check_output(
                 ["wslpath", "-w", str(directory/(name+".wav"))], text=True).strip()} for name, text, culture in fixtures]
@@ -91,8 +93,12 @@ foreach ($item in $items) {
             def play(name):
                 subprocess.run(["paplay", "--device", source, str(directory/(name+".wav"))], check=True)
             until(lambda s:s["service_ready"], "Inventory discovery", 30)
-            api("/api/voice", {"session_id":sid,"action":"start"})
+            api("/api/voice", {"session_id":sid,"action":"start", "wake_name":wake_name, "wake_threshold":wake_threshold})
             until(lambda s:s["voice"]["phase"]=="waiting_wake", "standby ready")
+            ready = until(lambda s:s["voice"].get("diagnostics",{}).get("kws_enabled"), "live KWS telemetry")
+            diag = ready["voice"]["diagnostics"]
+            assert diag["keyword"] == wake_name and diag["wake_threshold"] == wake_threshold
+            assert diag["confidence"] is None and diag["age_seconds"] < 3
             play("query")
             time.sleep(1)
             assert not state()["turns"], "Non-wake audio reached model"
@@ -101,6 +107,7 @@ foreach ($item in $items) {
             until(lambda s:s["voice"]["phase"]=="listening", "wake opens microphone", 15)
             play("query")
             first = until(lambda s:len(s["turns"])==1 and s["voice"]["phase"]=="speaking_final", "wake -> ASR -> LLM -> final playback")
+            assert first["voice"]["diagnostics"]["hit_count"] >= 1
             print("FIRST_TURN", json.dumps(first["turns"][-1], ensure_ascii=False), flush=True)
             assert any(e["kind"]=="tool_end" for e in first["events"])
             print("ANSWER",first["turns"][-1].get("final"),flush=True)

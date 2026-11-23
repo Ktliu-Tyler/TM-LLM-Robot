@@ -1,6 +1,12 @@
 # 工作台 Agent 操作與 ROS 2 介面
 
+完整主控台操作見 [CONSOLE_USER_GUIDE.md](../../docs/CONSOLE_USER_GUIDE.md)。主控台新增 mock_speaker 管理與 `/api/speaker` 原子設定，`/api/control` 的 Chat 啟動可帶 `use_speaker_identity`；格式見最新 API 文件。
+
+現行全系統請先看 [完整節點架構圖](../../docs/NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](../../docs/NODE_API_CONTRACTS.md)。下方包含早期 Agent 的操作與歷史驗證紀錄；新版 Chat 的結果格式、內部語音路徑與聲紋融合以新對接規格區分說明。
+
 新版 `workbench_chat`（Jarvis）已整合進工作台控制室，可與舊版 Agent 互斥切換；沿用 agent/input、agent/result 與 Inventory，支援查詢、拿取／放置／歸位／清理桌面與規則更新；一般模式發布 arm/command，模擬模式只更新資料庫。支援 Jarvis 喚醒、最終朗讀打斷、任務結束／閒置回待機。8767 監控頁內嵌在 8765 控制室，詳見[運行方法與架構](../../docs/LIVE_CHAT.md)。
+
+完整成品的節點拆分、Action 執行、驗證及健康回傳規劃見[英文簡報架構圖與介面表](../../../output/ros2_architecture/README.md)（工作區內文件，新增介面尚未實作；本頁以下仍描述現行實作）。
 
 Windows 操作入口見[瀏覽器管理介面](#windows-瀏覽器管理介面)。開發串接可直接使用[通訊模板](#通訊模板)。
 
@@ -91,7 +97,7 @@ flowchart LR
       S -->|workbench/state| UI["workbench_monitor · WSLg"]
       A -->|agent/result| AD
       A -->|一般模式 arm/command| ARM["手臂控制端 · 待接"]
-      A -->|speech/command| TTS["語音輸出端 · 待接"]
+      A -->|speech/command| TTS["workbench_speaker · Windows 中文語音"]
       LOG["/rosout 與所管理程序的 stdout、stderr"] --> AD
       AD --> FILE["各節點輪替日誌"]
     end
@@ -99,7 +105,7 @@ flowchart LR
 
 Agent 先辨識明確句型，其餘文字經本機 Ollama 的 `/api/chat` 交給 Qwen。預設模型為 `qwen3:4b`，可在 agent 啟動時用 `--ros-args -p model:=qwen3:4b` 指定。工具欄位見 [Qwen JSON 格式](QWEN_OUTPUT_FORMAT.md)。
 
-管理頁可啟停 state、agent、monitor、mock_speech 與 microphone。手動輸入的測試文字經 mock_speech 轉送；麥克風節點在 Ubuntu-D 本機辨識錄音後，直接發布到同一個 Agent 入口。瀏覽器透過 HTTP 觸發錄音並讀取文字，音訊由 WSLg 提供。
+管理頁可啟停 state、agent、monitor、mock_speech、microphone 與 speaker。手動輸入的測試文字經 mock_speech 轉送；麥克風節點在 Ubuntu-D 本機辨識錄音後，直接發布到同一個 Agent 入口。瀏覽器透過 HTTP 觸發錄音並讀取文字，音訊由 WSLg 提供。
 
 以下端點全部以 `/project_a/` 開頭。Topic 型別為 `std_msgs/msg/String`，data 是 UTF-8 JSON 字串。一般 Topic 為 reliable、volatile、keep last 10。state 快照為 reliable、transient local、keep last 1。
 
@@ -162,7 +168,7 @@ wsl -d Ubuntu-D -- bash -lc 'source /mnt/d/Robotics/project_a_ws/install/setup.b
 
 開啟網頁後，選「模擬搬運」，依序啟動資料庫狀態、語言模型 Agent、模擬語音。Web 本身即可看分布，需要獨立視窗時再啟動桌面監看。測完在啟動 admin 的 PowerShell 按 Ctrl+C。
 
-管理節點 /workbench_admin 會顯示 state、agent、monitor、mock_speech 與 microphone 的 ROS 註冊狀態。由網頁啟動的節點可在頁內停止；外部啟動的節點顯示為外部執行，由原終端控制。狀態節點啟動前可選模擬或一般模式。admin 正常關閉時會一併停止其子程序。其他 ROS 節點可繼續照原方式發布發話。
+管理節點 /workbench_admin 會顯示 state、agent、monitor、mock_speech、microphone 與 speaker 的 ROS 註冊狀態。由網頁啟動的節點可在頁內停止；外部啟動的節點顯示為外部執行，由原終端控制。狀態節點啟動前可選模擬或一般模式。admin 正常關閉時會一併停止其子程序。其他 ROS 節點可繼續照原方式發布發話。
 
 管理頁直接訂閱 workbench/state，依位置顯示物品與歸位規則。啟動 state、agent 和 mock_speech 後，在模擬語音區填入使用者、方位及文字。admin 產生新 utterance_id，向 /project_a/test/utterance 發布 std_msgs/msg/String，格式與 agent/input 相同。/workbench_mock_speech 將訊息轉發至 /project_a/agent/input；頁面依 ID 顯示 /project_a/agent/result。測試發話會套用目前 state 選擇的模式與資料庫，使用副本時可在啟動 admin 前設定 PROJECT_A_DB。
 
@@ -284,7 +290,7 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
 | `POST /api/send` | `{"text":"我想要把橡皮擦拿去桌面","user_id":"U_A","target_zone":"UNKNOWN"}` | {"utterance_id":"demo-001","text":"我想要把橡皮擦拿去桌面","user_id":"U_A","target_zone":"UNKNOWN"} |
 | `GET /logs/{node}` | 無 | text/plain，UTF-8 目前日誌檔 |
 
-node 可用 state、agent、monitor、mock_speech、microphone；啟動 state 的 mode 為 simulation 或 normal，省略時使用 simulation。send 回覆的 utterance_id 由 admin 產生，輪詢 state.results 以此 ID 取得 Agent 回覆。下例為啟動後尚未收到快照時的 GET /api/state。
+node 可用 state、agent、monitor、mock_speech、microphone、speaker；啟動 state 的 mode 為 simulation 或 normal，省略時使用 simulation。send 回覆的 utterance_id 由 admin 產生，輪詢 state.results 以此 ID 取得 Agent 回覆。下例為啟動後尚未收到快照時的 GET /api/state。
 
 ```json
 {
@@ -317,6 +323,7 @@ node 可用 state、agent、monitor、mock_speech、microphone；啟動 state �
       "exit_code": null,
       "mode": null
     },
+    "speaker": {"name":"workbench_speaker","online":false,"managed":false,"exit_code":null,"mode":null},
     "microphone": {
       "name": "workbench_microphone",
       "online": false,
@@ -363,3 +370,24 @@ ros2 run project_a_llm microphone --ros-args -p user_id:=U_A
 節點參數：seconds 為每次錄音秒數（1 至 30），source 預設 RDPSource，user_id 可省略，wav 可指定 Ubuntu-D 可讀的音檔路徑，辨識並發布一次後退出。使用 pactl list short sources 可查看輸入來源。麥克風沒有訊號時，先在 Windows 音效設定確認預設麥克風的輸入音量會隨說話變動，並確認桌面應用程式有麥克風權限。
 
 管理頁使用上述 ASR Python 路徑，可在啟動 admin 前用 PROJECT_A_ASR_PYTHON 覆寫。網頁操作見[瀏覽器管理介面](#windows-瀏覽器管理介面)。
+
+## 簡繁體輸入與物品比對
+
+麥克風節點用 ICU uconv 將 ASR 文字轉為繁體後再顯示與發布。inventory 在解析原句、驗證工具欄位時也使用相同轉換，涵蓋模擬發話、CLI 與直接呼叫 Inventory 的輸入。Ubuntu 套件為 icu-devtools。2026-11-13 以獨立 ROS domain 與 SQLite 副本送入「把笔移到桌面。」，agent/result 回報 place、P01、A1 → 工作檯桌面及 simulated=true，並核對副本位置已更新。
+
+### 未登記名稱的確認流程（規劃中）
+
+1. state 先以正規化後的名稱或 ID 精確比對；指令有物品名稱且零筆符合時，回傳明確的查無物品狀態與可選候選。遵守「我的」等所有者限制。位置錯誤、儲位衝突與重名另行處理。
+2. Agent 將原句及候選的名稱、ID 提供給 Qwen，要求從清單選一個 ID 或放棄。程式驗證 ID 屬於本次候選。沒有可信候選就請使用者重述。候選階段只讀，不更新 SQLite 或發布手臂指令。
+3. Agent 保存使用者、原動作與目的地、候選 ID、確認編號及到期時間，透過 agent/result 與 speech/command 詢問，例如「你是指筆（P01）嗎？要把它移到桌面嗎？」。管理頁可提供確認與取消，語音可答「對」或「不是」。未識別使用者時先確認身分。
+4. 同一使用者只有一筆有效待確認。明確肯定後重新核對物品、所有者、來源與目的地，用已確認 ID 建立結構化請求，沿用現有模式與儲位檢查。否定、取消、逾時或新指令讓舊確認失效。確認需原子消耗，重送沿用同一任務 ID。
+5. 驗收涵蓋肯定、否定、無候選、重送、跨使用者、逾時、確認前資料改變；同時監聽 arm/command 並比較 SQLite 副本，確認提問期間零派送、零異動。
+
+## Windows 耳機與語音回覆
+
+在管理頁的「節點管理」啟動「語音輸出（Windows）」，或在載入工作區後執行 `ros2 run project_a_llm speaker`。節點依序朗讀 /project_a/speech/command 的 text，使用 Windows PowerShell 與已安裝的中文語音，優先選用 zh-TW。可在 speaker 日誌依 utterance_id 核對播報完成狀態。
+
+藍牙耳機連線後，請在 Windows「設定 → 系統 → 音效」分別選取輸入麥克風與輸出耳機。麥克風節點從 WSLg 的 RDPSource 錄音；語音輸出節點在 Windows 使用預設播放裝置。若只想聽回覆並保留筆電收音，可只切換輸出。
+## 獨立聲紋模擬介面
+
+`mock_speaker` 以 `std_msgs/msg/String` JSON 固定發布 `/project_a/speaker/identity`，內容包含 `user_id`、`location`、`azimuth_deg`、`timestamp`、`source`。與 ASR 分開；`chat` 的 `use_speaker_identity:=true` 啟用每輪身分／方向融合。完整格式、方向定義、過期與歷史隔離規則見 [SPEAKER_IDENTITY.md](../../docs/SPEAKER_IDENTITY.md)。

@@ -15,6 +15,7 @@ def main():
 
     import numpy as np
     import rclpy
+    from project_a_llm.inventory import traditional
     import torch
     from qwen_asr import Qwen3ASRModel
     from std_msgs.msg import String
@@ -70,6 +71,7 @@ def main():
                 audio = (samples.astype(np.float32) / 32768, 16000)
             status("recognizing")
             transcript = model.transcribe(audio=audio, language="Chinese")[0].text.strip()
+            transcript = traditional(transcript)
             if transcript:
                 event = {"utterance_id": str(uuid4()), "text": transcript}
                 if user:

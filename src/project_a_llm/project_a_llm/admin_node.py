@@ -6,6 +6,7 @@ import signal
 import subprocess
 import threading
 import uuid
+import time
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,12 +18,16 @@ import rclpy
 from ament_index_python.packages import get_package_prefix
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
+from project_a_llm.speaker_identity import IdentityCache, TOPIC, validate_identity
 
 NODES = {key: "workbench_" + name for key, name in [
-    ("state", "state"), ("chat", "chat"), ("agent", "agent"), ("monitor", "monitor"), ("mock_speech", "mock_speech"), ("microphone", "microphone")]}
+    ("state", "state"), ("chat", "chat"), ("agent", "agent"), ("monitor", "monitor"), ("mock_speech", "mock_speech"), ("microphone", "microphone"), ("speaker", "speaker")]}
 STATE = "/project_a/workbench/state"
+NODES["mock_speaker"] = "mock_speaker_identity"
 
 
 class Console(Node):
@@ -33,6 +38,11 @@ class Console(Node):
         self.lock = threading.RLock()
         self.children = {}
         self.modes = {}
+        self.speaker_config = dict(user_id="", location="", azimuth_deg=0.0)
+        self.identity = IdentityCache()
+        self.identity_parameters = self.create_client(SetParametersAtomically,
+            "/mock_speaker_identity/set_parameters_atomically")
+        self.create_subscription(String, TOPIC, self.receive_identity, 10)
         self.mic = {"phase": "offline", "text": ""}
         self.snapshot = None
         self.received = None
@@ -56,6 +66,40 @@ class Console(Node):
         self.create_subscription(String, "/project_a/chat/trace",
                                  lambda msg: self.logs["chat"].info("TRACE %s", msg.data), 100)
         self.create_subscription(Log, "/rosout", self.roslog, 100)
+
+    def receive_identity(self, msg):
+        try:
+            with self.lock:
+                self.identity.update(json.loads(msg.data))
+        except (ValueError, TypeError) as error:
+            self.get_logger().warning(str(error))
+
+    def configure_speaker(self, data):
+        values = {key: data.get(key) for key in ("user_id", "location", "azimuth_deg")}
+        validate_identity(dict(values, timestamp=time.time(), source="mock"))
+        values["azimuth_deg"] = float(values["azimuth_deg"])
+        with self.lock:
+            child = self.children.get("mock_speaker")
+            running = child is not None and child.poll() is None
+            if not running and NODES["mock_speaker"] in self.get_node_names():
+                raise ValueError("外部聲紋節點請由原終端設定")
+        if running:
+            if not self.identity_parameters.wait_for_service(timeout_sec=2):
+                raise ValueError("聲紋參數服務尚未就緒")
+            request = SetParametersAtomically.Request()
+            request.parameters = [Parameter(key, value=value).to_parameter_msg() for key, value in values.items()]
+            future = self.identity_parameters.call_async(request)
+            ready = threading.Event()
+            future.add_done_callback(lambda _: ready.set())
+            if not ready.wait(5):
+                self.identity_parameters.remove_pending_request(future)
+                raise ValueError("聲紋設定逾時，請核對目前觀測後再操作")
+            response = future.result()
+            if not response.result.successful:
+                raise ValueError(response.result.reason)
+        with self.lock:
+            self.speaker_config = values
+        return dict(ok=True, config=values)
 
     def update_snapshot(self, msg):
         data = json.loads(msg.data)
@@ -85,7 +129,8 @@ class Console(Node):
                                   exit_code=child.poll() if child else None,
                                   mode=self.modes.get(key) if running else None)
             return dict(nodes=nodes, microphone=self.mic.copy(), snapshot=self.snapshot, received=self.received,
-                        results=list(self.events), admin=self.get_name(), logs=str(self.directory), chat_port=self.chat_port)
+                        results=list(self.events), admin=self.get_name(), logs=str(self.directory), chat_port=self.chat_port,
+                        speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot()))
 
     def capture(self, key, process):
         with process.stdout:
@@ -100,9 +145,11 @@ class Console(Node):
                 self.logs[key].info("PROCESS %s", line.rstrip())
         self.logs[key].info("EXIT %s", process.wait())
 
-    def control(self, key, action, mode):
+    def control(self, key, action, mode, use_speaker_identity=False):
         if key not in NODES or action not in ("start", "stop"):
             raise ValueError("未知節點操作")
+        if not isinstance(use_speaker_identity, bool):
+            raise ValueError("use_speaker_identity 必須為布林值")
         with self.lock:
             proc = self.children.get(key)
             if action == "stop":
@@ -131,7 +178,13 @@ class Console(Node):
             exe = Path(get_package_prefix("project_a_llm")) / "lib/project_a_llm" / key
             args = [str(exe)]
             if key == "chat":
-                args += ["--ros-args", "-p", f"port:={self.chat_port}"]
+                args += ["--ros-args", "-p", f"port:={self.chat_port}",
+                         "-p", "use_speaker_identity:=" + str(use_speaker_identity).lower()]
+                self.modes[key] = "speaker" if use_speaker_identity else "manual"
+            if key == "mock_speaker":
+                args += ["--ros-args"]
+                for name, value in self.speaker_config.items():
+                    args += ["-p", name + ":=" + json.dumps(value, ensure_ascii=False)]
             if key == "state":
                 if mode not in ("simulation", "normal"):
                     raise ValueError("請選擇運行模式")
@@ -216,8 +269,11 @@ def serve(node):
                     if not isinstance(data, dict):
                         raise ValueError("預期 JSON 物件")
                     if path == "/api/control":
-                        node.control(data.get("node"), data.get("action"), data.get("mode", "simulation"))
+                        node.control(data.get("node"), data.get("action"), data.get("mode", "simulation"),
+                                     data.get("use_speaker_identity", False))
                         return self.respond(200, {"ok": True})
+                    if path == "/api/speaker":
+                        return self.respond(200, node.configure_speaker(data))
                     if path == "/api/record":
                         node.record(data)
                         return self.respond(200, {"ok": True})

@@ -17,6 +17,7 @@ from workbench_interfaces.srv import Inventory
 
 from project_a_llm.chat_core import Ollama, run_turn
 from project_a_llm.chat_voice import VoiceLoop
+from project_a_llm.speaker_identity import IdentityCache, TOPIC
 
 
 class ChatNode(Node):
@@ -32,11 +33,21 @@ class ChatNode(Node):
         self.legacy_speech = self.create_publisher(String, "/project_a/speech/command", 10)
         self.sessions = {}
         self.lock = threading.RLock()
+        self.use_speaker_identity = self.declare_parameter("use_speaker_identity", False).value
+        self.speaker_identity = IdentityCache()
+        self.create_subscription(String, TOPIC, self.receive_identity, 10)
         self.capacity = threading.BoundedSemaphore(1)
         self.voice = VoiceLoop(self)
         self.legacy_sessions = {}
         self.recent_inputs = {}
         self.create_subscription(String, "/project_a/agent/input", self.receive, 10)
+
+    def receive_identity(self, msg):
+        try:
+            with self.lock:
+                self.speaker_identity.update(json.loads(msg.data))
+        except (ValueError, TypeError) as error:
+            self.get_logger().warning("Invalid speaker identity: " + str(error))
 
     def receive(self, msg):
         # The control room prevents coexistence; also fail closed for manual starts.
@@ -62,6 +73,9 @@ class ChatNode(Node):
                 if result:
                     self.results.publish(String(data=json.dumps(result, ensure_ascii=False)))
                 return
+            if self.use_speaker_identity:
+                with self.lock:
+                    actor = self.speaker_identity.snapshot()["user_id"]
             sid = self.legacy_sessions.get(actor)
             if sid not in self.sessions:
                 sid = self.new_session(actor)
@@ -173,6 +187,9 @@ class ChatNode(Node):
             session["busy"] = True
             session["phase"] = "準備中"
             session["turns"].append(dict(turn_id=tid, user=text.strip(), content="", thinking="", error=""))
+            context = self.speaker_identity.snapshot() if self.use_speaker_identity else None
+            session["turns"][-1]["speaker_context"] = context
+            session["turns"][-1]["actor"] = context["user_id"] if context is not None else session["actor"]
         threading.Thread(target=self.process, args=(sid, tid, text.strip(), think, from_voice, event_id, legacy), daemon=True).start()
         return tid
 
@@ -181,18 +198,30 @@ class ChatNode(Node):
         try:
             with self.lock:
                 session = self.sessions[sid]
-                groups = copy.deepcopy(session["groups"])
+                turn = session["turns"][-1]
+                actor, context = turn["actor"], turn["speaker_context"]
+                # Freeze identity at submission; never mix speakers' histories.
+                if context is not None:
+                    groups = copy.deepcopy(session.setdefault("speaker_groups", {}).get(actor, [])) if actor else []
+                else:
+                    groups = copy.deepcopy(session["groups"])
                 # Keep whole tool exchanges; never orphan tool results.
                 while groups and len(json.dumps(groups, ensure_ascii=False)) > 10000:
                     groups.pop(0)
                 history = [message for group in groups for message in group]
             emit("turn_start", model=self.model_name, history_turns=len(groups))
-            group = run_turn(self.model, history, text, session["actor"], think, lambda args, actor: self.query(args, actor, text, event_id or tid, emit), emit, voice=from_voice)
+            group = run_turn(self.model, history, text, actor, think, lambda args, actor: self.query(args, actor, text, event_id or tid, emit), emit, voice=from_voice, speaker_context=context)
             # Thinking is visible in the monitor but is not replayed as memory.
             for message in group:
                 message.pop("thinking", None)
             with self.lock:
-                session["groups"] = (groups + [group])[-10:]
+                if context is None:
+                    session["groups"] = (groups + [group])[-10:]
+                elif actor:
+                    memories = session["speaker_groups"]
+                    if actor not in memories and len(memories) >= 32:
+                        del memories[next(iter(memories))]
+                    memories[actor] = (groups + [group])[-10:]
                 session["turns"][-1]["final"] = group[-1]["content"]
             emit("turn_end")
         except Exception as error:
@@ -285,13 +314,15 @@ def make_server(node):
                         raise ValueError("會話不存在")
                     if data.get("action") == "stop":
                         node.voice.stop(sid)
+                    elif data.get("action") == "wake":
+                        node.voice.manual_wake(sid)
                     elif data.get("action") == "start":
                         if node.sessions[sid]["busy"]:
                             raise ValueError("請等待當前回覆完成")
                         think = data.get("think", False)
                         if not isinstance(think, bool):
                             raise ValueError("think 必須為布林值")
-                        node.voice.start(sid, think)
+                        node.voice.start(sid, think, data.get("wake_threshold"), data.get("wake_name", "Jarvis"))
                     else:
                         raise ValueError("未知語音操作")
                     return self.respond(200, {"ok": True})

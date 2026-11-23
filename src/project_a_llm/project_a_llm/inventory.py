@@ -5,7 +5,9 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -24,6 +26,17 @@ SCHEMA = {
     },
     "required": ["action", "item", "location", "person"],
 }
+
+
+@lru_cache(maxsize=512)
+def traditional(text):
+    """Convert Chinese script before parsing and validating inventory commands."""
+    if not text or text.isascii():
+        return text
+    result = subprocess.run(
+        ["uconv", "-f", "UTF-8", "-t", "UTF-8", "-x", "Simplified-Traditional"],
+        input=text, encoding="utf-8", capture_output=True, check=True)
+    return result.stdout
 
 
 def storage_command(text):
@@ -71,6 +84,7 @@ def pickup_command(text):
 
 
 def interpret(text, model, *, allow_pick=False):
+    text = traditional(text)
     explicit = storage_command(text) or (allow_pick and pickup_command(text))
     if explicit:
         return explicit
@@ -177,6 +191,8 @@ def lookup_scope(value):
 
 
 def execute(db, command, text, actor):
+    text = traditional(text)
+    command = {**command, **{key: traditional(command[key]) for key in ("item", "location", "person")}}
     action = command["action"]
     item, location, person = (command[key].strip() for key in ("item", "location", "person"))
     if action not in (*ACTIONS, "pick") or action == "clarify":

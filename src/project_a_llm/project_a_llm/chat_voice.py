@@ -30,7 +30,9 @@ try {
 '''
 
 
-def normalize_utterance(text):
+def normalize_utterance(text, keyword="Jarvis"):
+    if keyword.lower() != "jarvis":
+        return re.sub(r"^(?:hey[,，\s]*)?"+re.escape(keyword)+r"[,，。!！\s]*", "", text.strip(), flags=re.I)
     return re.sub(r"^(?:(?:hey|嘿)[,，\s]*)?(?:jarvis|賈維斯|賈維思)[,，。!！\s]*", "", text.strip(), flags=re.I)
 
 
@@ -47,6 +49,7 @@ class VoiceLoop:
         self.thread = self.worker = None
         self.sid = None
         self.failure = None
+        self.wake_name = "Jarvis"
         self.idle_seconds = float(os.getenv("PROJECT_A_VOICE_IDLE_SECONDS", "60"))
         self.status = dict(active=False, phase="off", text="", error="")
 
@@ -54,7 +57,16 @@ class VoiceLoop:
         with self.lock:
             if sid != self.sid:
                 return dict(active=False, phase="other_session" if self.status["active"] else "off", text="", error="")
-            return dict(self.status)
+            result = dict(self.status)
+            if "diagnostics" in result:
+                result["diagnostics"] = dict(result["diagnostics"],
+                    age_seconds=round(time.monotonic()-self.telemetry_at, 1))
+            return result
+
+    def telemetry(self, event):
+        with self.lock:
+            self.telemetry_at = time.monotonic()
+            self.status["diagnostics"] = {k: v for k, v in event.items() if k != "phase"}
 
     def update(self, phase, **fields):
         with self.lock:
@@ -66,17 +78,24 @@ class VoiceLoop:
             accepted = self.status["phase"] in ("waiting_wake", "speaking_final")
         if accepted:
             self.wake_event.set()
-            self.node.voice_event(self.sid, "wake", keyword="Jarvis")
+            self.node.voice_event(self.sid, "wake", keyword=self.wake_name)
         return accepted
 
-    def start(self, sid, think):
+    def start(self, sid, think, threshold=None, keyword="Jarvis"):
         with self.lock:
+            if not isinstance(keyword, str) or not re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+){0,3}", keyword) or not 3 <= len(keyword) <= 40:
+                raise ValueError("目前使用英文喚醒模型：請輸入 3–40 字元、最多四個英文單字")
+            threshold = float(os.getenv("PROJECT_A_WAKE_THRESHOLD", "0.25")) if threshold is None else threshold
+            if isinstance(threshold, bool) or not isinstance(threshold, (float, int)) or not 0.01 <= threshold <= 0.99:
+                raise ValueError("喚醒門檻須介於 0.01 與 0.99")
             if self.thread and self.thread.is_alive():
                 raise ValueError("已有語音對話運行，請先停止")
             python = os.getenv("PROJECT_A_ASR_PYTHON", ASR_PYTHON)
             if not Path(python).is_file():
                 raise ValueError("請設定 PROJECT_A_ASR_PYTHON 為含 qwen_asr 的 Python 路徑")
             self.sid, self.failure = sid, None
+            self.wake_threshold = threshold
+            self.wake_name = keyword
             self.stop_event, self.wake_event = threading.Event(), threading.Event()
             self.status = dict(active=True, phase="loading_asr", text="", error="")
             self.thread = threading.Thread(target=self.run, args=(python, think), daemon=True)
@@ -86,6 +105,12 @@ class VoiceLoop:
         if sid != self.sid:
             raise ValueError("請在啟動語音的會話停止")
         self.stop_event.set()
+
+    def manual_wake(self, sid):
+        with self.lock:
+            if sid != self.sid or not self.status["active"] or self.status["phase"] != "waiting_wake":
+                raise ValueError("請在目前語音會話的待機狀態使用")
+            self.on_wake()
 
     def command(self, **data):
         if self.worker and self.worker.poll() is None:
@@ -121,6 +146,7 @@ class VoiceLoop:
         self.command(op="wake", enabled=interruptible)
         # Avoid the synthesized voice saying its own wake word into the mic.
         spoken = re.sub(r"jarvis|賈維斯|賈維思", "助理", text, flags=re.I)
+        spoken = re.sub(re.escape(self.wake_name), "助理", spoken, flags=re.I)
         spoken = re.sub(r"[*#`]", "", spoken)
         try:
             with tempfile.TemporaryDirectory(prefix="jarvis-tts-") as directory:
@@ -173,14 +199,17 @@ class VoiceLoop:
         try:
             events = queue.Queue()
             self.worker = subprocess.Popen([python, "-u", str(Path(__file__).with_name("chat_audio_worker.py"))],
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
+                env=dict(os.environ, PROJECT_A_WAKE_THRESHOLD=str(self.wake_threshold), PROJECT_A_WAKE_NAME=self.wake_name))
             def reader():
                 for line in self.worker.stdout:
                     try:
                         event = json.loads(line)
                     except ValueError:
                         continue
-                    if event.get("phase") == "wake":
+                    if event.get("phase") == "telemetry":
+                        self.telemetry(event)
+                    elif event.get("phase") == "wake":
                         self.on_wake()
                     elif event.get("phase") == "error":
                         self.failure = event.get("error", "ASR error")
@@ -219,7 +248,7 @@ class VoiceLoop:
                     phase, event = receive()
                     if phase in ("empty", "stopped"):
                         continue
-                    text = normalize_utterance(event.get("text", ""))
+                    text = normalize_utterance(event.get("text", ""), self.wake_name)
                     if not text:
                         continue
                     last_input = time.monotonic()

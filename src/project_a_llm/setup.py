@@ -21,12 +21,14 @@ setup(
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
+            'mock_speaker = project_a_llm.mock_speaker_node:main',
             'chat = project_a_llm.chat_node:main',
             'plan = project_a_llm.plan:main',
             'inventory = project_a_llm.inventory:main',
             'state = project_a_llm.state_node:main',
             'monitor = project_a_llm.monitor_node:main',
             'admin = project_a_llm.admin_node:main',
+            'speaker = project_a_llm.speaker_node:main',
             'microphone = project_a_llm.microphone_node:main',
             'mock_speech = project_a_llm.mock_speech:main',
             'agent = project_a_llm.agent_node:main'

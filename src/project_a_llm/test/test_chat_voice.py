@@ -25,6 +25,7 @@ def test_wake_only_standby_or_final_playback(phase, accepted):
 
 
 def test_name_prefix_and_task_end():
+    assert normalize_utterance("Hey Computer，我的筆在哪？", "Computer") == "我的筆在哪？"
     assert normalize_utterance("Hey Jarvis，我的筆在哪？") == "我的筆在哪？"
     assert normalize_utterance("Jarvis") == ""
     assert task_finished("任務結束。")
@@ -60,3 +61,20 @@ def test_interrupt_kills_playback_process(monkeypatch):
     monkeypatch.setattr("project_a_llm.chat_voice.subprocess.Popen", lambda *a, **k: proc)
     assert v.run_process(["paplay", "test.wav"], interruptible=True) is False
     assert killed == [True]
+
+
+def test_telemetry_does_not_overwrite_wake_phase():
+    v = voice()
+    v.status.update(active=True, phase="waiting_wake")
+    v.telemetry(dict(phase="telemetry", rms=.02, confidence=None, kws_enabled=True))
+    s = v.snapshot("s")
+    assert s["phase"] == "waiting_wake"
+    assert s["diagnostics"]["confidence"] is None
+    assert s["diagnostics"]["age_seconds"] < 1
+    assert v.on_wake()
+
+
+@pytest.mark.parametrize("threshold,name", [(0,"Jarvis"),(1,"Jarvis"),(True,"Jarvis"),(.25,"小賈"),(.25,""),(.25,"a/b")])
+def test_invalid_wake_settings_rejected(threshold, name):
+    with pytest.raises(ValueError):
+        voice().start("s", False, threshold, name)

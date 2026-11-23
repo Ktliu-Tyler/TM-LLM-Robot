@@ -8,13 +8,15 @@
 <div id="feedback" role="status"></div><main>
 <section><div class="head"><h2>節點管理</h2><select id="mode" aria-label="狀態節點啟動模式"><option value="simulation">模擬搬運</option><option value="normal">一般派送</option></select></div><div id="nodes" class="nodes"></div></section>
 <section><div class="head"><h2>工作台分布</h2><small id="last"></small></div><div class="zones" id="zones"></div><small id="users"></small></section>
-<section class="wide"><div class="head"><h2>Jarvis 語音對話與工具監控</h2><a id="jarvisOpen" target="_blank">另開監控頁</a></div><p id="jarvisOffline">從節點管理啟動 Jarvis；與舊版 Agent 自動互斥切換。</p><iframe id="jarvisFrame" title="Jarvis 對話與 API 監控" style="display:none;width:100%;height:900px;border:0;border-radius:10px"></iframe></section><section><h2>舊版麥克風單次測試</h2><div class="formrow"><label>使用者 <input id="micActor" value="U_A"></label><button class="primary" id="record" disabled>錄音 5 秒</button></div><p id="micStatus" role="status"></p><pre id="transcript" aria-live="polite">等待辨識文字</pre></section>
+<section class="wide"><h2>模擬聲紋與方向</h2><div class="formrow"><label>Jarvis 身分來源 <select id="identityMode"><option value="manual">手動選人</option><option value="speaker">聲紋 Topic</option></select></label><small id="identityModeStatus"></small></div><p>切換身分來源前請停止 Jarvis，再選擇來源並重新啟動；重啟會清除對話記憶。</p><div class="formrow"><label>模擬使用者 <input id="speakerActor" maxlength="64" placeholder="U_A"></label><label>位置標籤 <input id="speakerLocation" maxlength="128" placeholder="front"></label><label>方位角 <input id="speakerAngle" type="number" min="-180" max="180" step="any" value="0"></label><button class="primary" id="speakerApply">套用模擬設定</button></div><small>先套用設定，再於節點管理啟動「模擬聲紋與方向」。運行中可直接套用切換使用者。空白 ID 表示未知；前方 0°、左正右負。此功能不錄音或辨識真實聲紋。</small><pre id="speakerObservation" aria-live="polite">等待聲紋觀測</pre></section>
+<section class="wide"><div class="head"><h2>Jarvis 語音對話與工具監控</h2><div class="formrow"><button id="jarvisReload">重新載入對話頁</button><a id="jarvisOpen" target="_blank">另開監控頁</a></div></div><p id="jarvisOffline">從節點管理啟動 Jarvis；與舊版 Agent 自動互斥切換。</p><iframe id="jarvisFrame" title="Jarvis 對話與 API 監控" style="display:none;width:100%;height:900px;border:0;border-radius:10px"></iframe></section><section><h2>舊版麥克風單次測試</h2><div class="formrow"><label>使用者 <input id="micActor" value="U_A"></label><button class="primary" id="record" disabled>錄音 5 秒</button></div><p id="micStatus" role="status"></p><pre id="transcript" aria-live="polite">等待辨識文字</pre></section>
 <section><h2>模擬語音</h2><div class="formrow"><label>使用者 <input id="actor" value="U_A"></label><label>方位 <select id="zone"><option>UNKNOWN</option><option>LEFT</option><option>RIGHT</option><option>FRONT</option><option>BACK</option></select></label></div>
 <textarea id="message" rows="2" aria-label="發話文字">我的橡皮擦在哪裡</textarea><div class="formrow"><button class="primary" id="send">送出發話</button><select id="example" aria-label="載入範例"><option value="">選擇測試語句</option><option>查看整個資料庫的狀態</option><option>我想要把橡皮擦拿去桌面</option><option>清理桌面</option></select></div><small id="sent"></small><pre id="result">等待回覆</pre></section>
 <section><div class="head"><h2>節點日誌</h2><select id="lognode" aria-label="選擇日誌"></select></div><pre id="log">等待紀錄</pre><a id="download" download>下載完整日誌</a></section></main>
 <script>
 const $=id=>document.getElementById(id);
-const names={state:"資料庫狀態",chat:"Jarvis 對話 Agent（新版／含搬運）",agent:"語言模型 Agent（舊版／含搬運）",monitor:"桌面監看",mock_speech:"模擬語音",microphone:"麥克風（Qwen3-ASR）"};
+const names={state:"資料庫狀態",chat:"Jarvis 對話 Agent（新版／含搬運）",agent:"語言模型 Agent（舊版／含搬運）",monitor:"桌面監看",mock_speech:"模擬語音",microphone:"麥克風（Qwen3-ASR）",speaker:"語音輸出（Windows）"};
+names.mock_speaker="模擬聲紋與方向";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
 let lastId="",busy=false;
 async function api(path,data){
@@ -25,16 +27,24 @@ for(const [key,title] of Object.entries(names)){
  const row=el("div","","row"), left=el("div",""), info=el("small","");
  left.append(el("strong",title),info);const button=el("button","");row.append(left,button);$("nodes").append(row);
  row.id="node-"+key;
- button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
+ button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value,use_speaker_identity:$("identityMode").value==="speaker"});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
  $("lognode").add(new Option(title,key));
 }
 function draw(s){
+ const chatRunning=s.nodes.chat.managed||s.nodes.chat.online;
+ $("identityMode").disabled=chatRunning;
+ if(s.nodes.chat.managed)$("identityMode").value=s.nodes.chat.mode==="speaker"?"speaker":"manual";
+ $("identityModeStatus").textContent=chatRunning?(s.nodes.chat.managed?"目前使用："+($("identityMode").value==="speaker"?"聲紋 Topic":"手動選人"):"外部啟動，請由原終端確認身分模式"):"此選擇於下次啟動 Jarvis 生效";
+ $("speakerApply").disabled=s.nodes.mock_speaker.online&&!s.nodes.mock_speaker.managed;
+ const observation=s.speaker.observation;
+ $("speakerObservation").textContent=(observation.status==="unavailable"?"尚無有效觀測（未啟動或已超過 3 秒）\n":"目前模擬觀測\n")+JSON.stringify(observation,null,2);
+ if(!draw.initialized){$("speakerActor").value=s.speaker.config.user_id;$("speakerLocation").value=s.speaker.config.location;$("speakerAngle").value=s.speaker.config.azimuth_deg;draw.initialized=true;}
  if(!s.nodes.chat.online)$("jarvisFrame").removeAttribute("src");
  const jarvisOnline=s.nodes.chat.online;$("jarvisOffline").style.display=jarvisOnline?"none":"block";$("jarvisFrame").style.display=jarvisOnline?"block":"none";const jarvisUrl="http://"+location.hostname+":"+s.chat_port+"/";$("jarvisOpen").href=jarvisUrl;if(jarvisOnline&&$("jarvisFrame").getAttribute("src")!==jarvisUrl)$("jarvisFrame").src=jarvisUrl;
  for(const [key,n] of Object.entries(s.nodes)){
   const row=$("node-"+key),button=row.querySelector("button");
   const state=n.managed?(n.online?"執行中":"啟動中"):(n.online?"外部啟動":n.exit_code?"已結束 ("+n.exit_code+")":"已停止");
-  row.querySelector("small").textContent="/"+n.name+" · "+state+(n.mode?" · "+(n.mode==="simulation"?"模擬":"一般"):"");
+  row.querySelector("small").textContent="/"+n.name+" · "+state+(n.mode?" · "+({simulation:"模擬",normal:"一般",speaker:"聲紋身分",manual:"手動身分"}[n.mode]||n.mode):"");
   button.textContent=n.managed?"停止":n.online?"外部執行":"啟動";button.dataset.action=n.managed?"stop":"start";button.disabled=n.online&&!n.managed;
  }
  $("connection").textContent="● 已連線 · Ubuntu-D";$("mode").disabled=s.nodes.state.managed||s.nodes.state.online;
@@ -63,8 +73,10 @@ function draw(s){
 }
 async function log(){const key=$("lognode").value,path="/logs/"+key;$("download").href=path;$("download").download=key+".log";const r=await fetch(path);if(r.ok&&key===$("lognode").value){const text=await r.text();$("log").textContent=text.trim().split("\n").slice(-45).join("\n")||"尚無紀錄"}}
 async function refresh(){if(busy)return;busy=true;try{draw(await api("/api/state"));await log()}catch(e){$("connection").textContent="連線中斷";$("feedback").textContent=e.message}finally{busy=false}}
+$("jarvisReload").onclick=()=>{const frame=$("jarvisFrame");if(frame.getAttribute("src"))frame.src=$("jarvisOpen").href;};
 $("lognode").onchange=log;$("example").onchange=e=>{if(e.target.value)$("message").value=e.target.value};
 $("send").onclick=async()=>{try{const e=await api("/api/send",{text:$("message").value,user_id:$("actor").value,target_zone:$("zone").value});lastId=e.utterance_id;$("sent").textContent=lastId;$("feedback").textContent="";await refresh()}catch(e){$("feedback").textContent=e.message}};
 $("record").onclick=async()=>{$("record").disabled=true;try{await api("/api/record",{user_id:$("micActor").value});$("micStatus").textContent="請開始說話";$("feedback").textContent=""}catch(e){$("feedback").textContent=e.message}await refresh()};
+$("speakerApply").onclick=async()=>{try{const angle=$("speakerAngle").value;if(!angle.trim()||!Number.isFinite(Number(angle)))throw Error("請輸入有效方位角");await api("/api/speaker",{user_id:$("speakerActor").value.trim(),location:$("speakerLocation").value.trim(),azimuth_deg:Number(angle)});$("feedback").textContent="模擬設定已套用；啟動後請核對下方最新觀測。";await refresh()}catch(e){$("feedback").textContent=e.message}};
 refresh();setInterval(refresh,1500);
 </script></html>
