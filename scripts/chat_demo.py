@@ -27,6 +27,7 @@ def main():
     root = Path(__file__).resolve().parents[1]
     port = int(os.getenv("PROJECT_A_ADMIN_PORT", "8765"))
     chat_port = int(os.getenv("PROJECT_A_CHAT_PORT", "8767"))
+    arm_port = int(os.getenv("PROJECT_A_ARM_PORT", "8768"))
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -61,7 +62,7 @@ def main():
                 except OSError as error:
                     raise SystemExit(f"Jarvis 埠 {chat_port} 已被占用；請先停止舊獨立示範，再啟動控制室。") from error
             processes.append(subprocess.Popen(["ros2", "run", "project_a_llm", "admin",
-                "--ros-args", "-p", f"port:={port}", "-p", f"chat_port:={chat_port}"],
+                "--ros-args", "-p", f"port:={port}", "-p", f"chat_port:={chat_port}", "-p", f"arm_port:={arm_port}"],
                 env=env, start_new_session=True))
             opener = build_opener(ProxyHandler({}))
             base = f"http://127.0.0.1:{port}"
@@ -76,13 +77,13 @@ def main():
                     time.sleep(0.25)
             else:
                 raise RuntimeError("控制室啟動逾時")
-            for name in ("state", "chat"):
-                payload = json.dumps({"node":name,"action":"start","mode":"simulation"}).encode()
+            for name in ("state", "arm_sim", "chat"):
+                payload = json.dumps({"node":name,"action":"start","mode":"arm_simulation"}).encode()
                 request = Request(base+"/api/control", data=payload,
                     headers={"Content-Type":"application/json","X-Workbench":"1"})
                 with opener.open(request, timeout=15) as response:
                     json.load(response)
-            print("控制室已啟動；state 與 Jarvis 可在節點管理中啟停／切換。", flush=True)
+            print("控制室已啟動：Jarvis → 3D 手臂 → 完成回報 → 資料庫副本。", flush=True)
             while all(proc.poll() is None for proc in processes):
                 try:
                     processes[-1].wait(timeout=1)

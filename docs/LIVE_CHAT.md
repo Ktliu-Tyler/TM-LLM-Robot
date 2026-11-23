@@ -106,7 +106,7 @@ python3 scripts/setup_jarvis_voice.py
 
 同一輪完全相同的動作參數只執行一次；服務逾時後不自動重送。這是記憶體內防重，並非跨重啟的持久交易。一般模式回傳 execution=dispatched，表示已發布 Topic，尚未得到手臂完成回報；模擬模式為 simulated，且不發布手臂命令。set_home / move 即使在一般模式也會更新所選資料庫。
 
-叫 Jarvis 打斷、任務結束、關閉麥克風都不是機械手臂急停，不能撤回已派送命令。現有架構尚未接上手臂 Action 的完成、失敗與取消回報。
+叫 Jarvis 打斷、任務結束、關閉麥克風都不是機械手臂急停，不能撤回已派送命令。現行 [3D 連動](ARM_CHAT_INTEGRATION.md) 使用 v1 JSON Topic 完成／失敗／取消回報，state 按里程碑更新 DB，Chat 等待終態與資料庫回執；尚非 ROS Action 型別。新版 chat_demo 自動啟動此模式及模擬手臂；緊急停止使用 3D 頁控制按鈕。
 
 ## 實際架構
 

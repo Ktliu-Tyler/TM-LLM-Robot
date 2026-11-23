@@ -60,14 +60,14 @@ def main():
             assert api("/api/state")["speaker"]["config"]["user_id"] == "U_B"
             api("/api/control", dict(node="chat", action="start", use_speaker_identity=True))
             until(lambda s: s["nodes"]["chat"]["online"])
-            result = subprocess.run(["ros2", "param", "get", "/workbench_chat", "use_speaker_identity"],
+            result = subprocess.run(["ros2", "param", "get", "--no-daemon", "--spin-time", "2", "/workbench_chat", "use_speaker_identity"],
                                     env=env, capture_output=True, text=True, timeout=15, check=True)
             assert "True" in result.stdout, result.stdout
             api("/api/control", dict(node="chat", action="stop"))
             until(lambda s: not s["nodes"]["chat"]["online"])
             api("/api/control", dict(node="chat", action="start", use_speaker_identity=False))
             until(lambda s: s["nodes"]["chat"]["online"])
-            result = subprocess.run(["ros2", "param", "get", "/workbench_chat", "use_speaker_identity"],
+            result = subprocess.run(["ros2", "param", "get", "--no-daemon", "--spin-time", "2", "/workbench_chat", "use_speaker_identity"],
                                     env=env, capture_output=True, text=True, timeout=15, check=True)
             assert "False" in result.stdout, result.stdout
             api("/api/control", dict(node="mock_speaker", action="stop"))

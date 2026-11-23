@@ -29,6 +29,8 @@ class ChatNode(Node):
         self.inventory = self.create_client(Inventory, "/project_a/workbench/inventory")
         self.trace = self.create_publisher(String, "/project_a/chat/trace", 100)
         self.arm = self.create_publisher(String, "/project_a/arm/command", 10)
+        from project_a_llm.chat_arm import ChatArm
+        self.arm_v1 = ChatArm(self)
         self.results = self.create_publisher(String, "/project_a/agent/result", 10)
         self.legacy_speech = self.create_publisher(String, "/project_a/speech/command", 10)
         self.sessions = {}
@@ -117,8 +119,30 @@ class ChatNode(Node):
                 self.legacy_sessions = {k: v for k, v in self.legacy_sessions.items() if v != oldest}
             sid = str(uuid.uuid4())
             self.sessions[sid] = dict(actor=actor, groups=[], turns=deque(maxlen=20),
-                                      busy=False, phase="idle", events=deque(maxlen=300), seq=0)
+                                      busy=False, phase="idle", events=deque(maxlen=300), seq=0,
+                                      bypass_speaker_identity=False)
             return sid
+
+    def set_identity_override(self, sid, enabled, actor):
+        if not isinstance(enabled, bool) or not isinstance(actor, str):
+            raise ValueError('身分開關格式錯誤')
+        if enabled:
+            data = self.query(dict(action='users', item='', location='', person=''), '')
+            if not actor or actor not in [u['user_id'] for u in data['users']]:
+                raise ValueError('請選擇資料庫中存在的測試使用者')
+        with self.lock:
+            session = self.sessions[sid]
+            if session['busy']:
+                raise ValueError('請等待本輪結束再切換身分來源')
+            changed = session['bypass_speaker_identity'] != enabled or (enabled and actor != session['actor'])
+            if changed:
+                # Never carry a previous person's task/history into another identity.
+                session['groups'] = []
+                session['speaker_groups'] = {}
+            session['bypass_speaker_identity'] = enabled
+            if enabled:
+                session['actor'] = actor
+        return dict(ok=True, bypass_speaker_identity=enabled, user_id=actor if enabled else None)
 
     def emit(self, sid, tid, kind, **fields):
         with self.lock:
@@ -135,7 +159,8 @@ class ChatNode(Node):
                     self.trace.publish(String(data=json.dumps(event, ensure_ascii=False)))
             phases = {"model_start": "等待模型", "tool_start": "等待 Inventory Service",
                       "tool_end": "工具已回覆", "tool_error": "工具失敗", "model_end": "模型已回覆",
-                      "turn_end": "idle", "turn_error": "error"}
+                      "turn_end": "idle", "turn_error": "error",
+                      "arm_dispatch": "等待手臂搬運", "arm_progress": "等待手臂與資料庫回報"}
             session["phase"] = phases.get(kind, session["phase"])
 
     def query(self, args, actor, text="", turn_id="", emit=None):
@@ -169,8 +194,10 @@ class ChatNode(Node):
             from project_a_llm.chat_actions import finish_action
             return finish_action(args, actor, turn_id, data,
                 lambda task: self.arm.publish(String(data=json.dumps(task, ensure_ascii=False))),
-                emit or (lambda *a, **k: None))
-        return data
+                emit or (lambda *a, **k: None), self.arm_v1.execute)
+        snapshot = self.arm_v1.snapshot()
+        return {**data, 'arm': {key: snapshot.get(key) for key in (
+            'online', 'state', 'phase', 'held_object', 'active_request_id', 'progress', 'error')}}
 
     def submit(self, sid, text, think, from_voice=False, event_id=None, legacy=False):
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
@@ -187,9 +214,11 @@ class ChatNode(Node):
             session["busy"] = True
             session["phase"] = "準備中"
             session["turns"].append(dict(turn_id=tid, user=text.strip(), content="", thinking="", error=""))
-            context = self.speaker_identity.snapshot() if self.use_speaker_identity else None
+            context = self.speaker_identity.snapshot() if self.use_speaker_identity and not session['bypass_speaker_identity'] else None
             session["turns"][-1]["speaker_context"] = context
             session["turns"][-1]["actor"] = context["user_id"] if context is not None else session["actor"]
+            session['turns'][-1]['identity_source'] = ('manual_override' if session['bypass_speaker_identity'] else
+                'speaker' if context is not None else 'manual')
         threading.Thread(target=self.process, args=(sid, tid, text.strip(), think, from_voice, event_id, legacy), daemon=True).start()
         return tid
 
@@ -200,6 +229,22 @@ class ChatNode(Node):
                 session = self.sessions[sid]
                 turn = session["turns"][-1]
                 actor, context = turn["actor"], turn["speaker_context"]
+            from project_a_llm.chat_identity import declaration, resolve
+            name = declaration(text)
+            identity_reply = None
+            if name and context is None:
+                if actor:
+                    identity_reply = '目前對話已使用身分 ' + actor + '。如要切換使用者，請開始新對話並選擇身分。'
+                else:
+                    data = self.query(dict(action='users', item='', location='', person=''), '', text)
+                    resolved = resolve(name, data['users'])
+                    if resolved:
+                        with self.lock:
+                            session['actor'] = turn['actor'] = actor = resolved
+                        emit('identity_resolved', user_id=actor, name=name, source='explicit_manual_declaration')
+                    else:
+                        identity_reply = '找不到唯一符合「' + name + '」的使用者。請說「我是」加上已登記姓名，或在頁面選擇身分；目前未執行搬運。'
+            with self.lock:
                 # Freeze identity at submission; never mix speakers' histories.
                 if context is not None:
                     groups = copy.deepcopy(session.setdefault("speaker_groups", {}).get(actor, [])) if actor else []
@@ -210,7 +255,10 @@ class ChatNode(Node):
                     groups.pop(0)
                 history = [message for group in groups for message in group]
             emit("turn_start", model=self.model_name, history_turns=len(groups))
-            group = run_turn(self.model, history, text, actor, think, lambda args, actor: self.query(args, actor, text, event_id or tid, emit), emit, voice=from_voice, speaker_context=context)
+            if identity_reply:
+                group = [dict(role='user', content=text), dict(role='assistant', content=identity_reply)]
+            else:
+                group = run_turn(self.model, history, text, actor, think, lambda args, actor: self.query(args, actor, text, event_id or tid, emit), emit, voice=from_voice, speaker_context=context)
             # Thinking is visible in the monitor but is not replayed as memory.
             for message in group:
                 message.pop("thinking", None)
@@ -252,6 +300,9 @@ class ChatNode(Node):
         with self.lock:
             session = self.sessions[sid]
             return copy.deepcopy(dict(session_id=sid, model=self.model_name, actor=session["actor"],
+                bypass_speaker_identity=session['bypass_speaker_identity'],
+                identity_source='manual_override' if session['bypass_speaker_identity'] else
+                    'speaker' if self.use_speaker_identity else 'manual',
                 busy=session["busy"], phase=session["phase"], turns=list(session["turns"]),
                 events=list(session["events"]), service_ready=self.inventory.service_is_ready(), voice=voice))
 
@@ -308,6 +359,9 @@ def make_server(node):
                 if self.path == "/api/chat":
                     tid = node.submit(data["session_id"], data.get("text"), data.get("think", False))
                     return self.respond(202, {"turn_id": tid})
+                if self.path == '/api/identity':
+                    return self.respond(200, node.set_identity_override(data['session_id'],
+                        data.get('bypass_speaker_identity'), data.get('user_id', '')))
                 if self.path == "/api/voice":
                     sid = data["session_id"]
                     if sid not in node.sessions:
@@ -329,6 +383,8 @@ def make_server(node):
                 self.respond(404, {"error": "Not found"})
             except (ValueError, KeyError) as error:
                 self.respond(400, {"error": str(error)})
+            except (RuntimeError, TimeoutError) as error:
+                self.respond(503, {"error": str(error)})
 
     return ThreadingHTTPServer(("127.0.0.1", node.port), Handler)
 

@@ -2,6 +2,8 @@
 
 目前是模擬辨識結果，不錄音、不執行聲紋模型或聲源定位。ASR 仍獨立產生文字；日後音訊接收與辨識可替換此發布端。這不是身分驗證機制。
 
+連續對話可用「略過聲紋身分檢查（測試）」開關暫時改用指定手動使用者；作用於單一會話，下輪生效，不改 mock_speaker 的發布。開關預設關閉，切換清除模型歷史。操作見 [主控台指南](CONSOLE_USER_GUIDE.md)，HTTP `/api/identity` 規格見 [API 文件](NODE_API_CONTRACTS.md)。
+
 ```text
 mock_speaker → /project_a/speaker/identity ─┐
 ASR／連續對話文字 ────────────────────────┴→ workbench_chat → 模型／Inventory

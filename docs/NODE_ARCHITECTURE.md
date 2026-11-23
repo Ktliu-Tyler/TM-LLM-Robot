@@ -4,6 +4,42 @@
 
 ## 1. 全系統總圖
 
+### 1.1 主要操作路徑：Jarvis 連續語音對話
+
+目前以連續對話為主要入口。新版 `scripts/chat_demo.py` 自動啟動 admin、state（3D 連動）、arm_sim、chat；在控制室選擇使用者並啟用 Jarvis 語音即可操作。下圖是現行可執行的模擬閉環，實體機械手臂尚未接入。
+
+```mermaid
+flowchart TB
+  U[使用者連續語音] --> W[chat_audio_worker 子程序\nJarvis 喚醒＋ASR]
+  W --> C[workbench_chat\n會話記憶＋當輪身分＋工具執行]
+  I[mock_speaker_identity\n獨立模擬聲紋與方向] -->|speaker/identity，可選| C
+  C <-->|推論與工具選擇| L[Ollama LLM]
+  C <-->|Inventory Service\n查詢與搬運規劃| S[workbench_state\n資料驗證＋arm_tracking]
+  C --> X[chat_arm\n逐件派送與等待，Chat 內部模組]
+  X -->|arm/v1/command：handover| A[workbench_arm_sim\n辨識延遲＋取物＋移動＋放置]
+  A -->|arm/v1/event：進度與里程碑| X
+  A -->|arm/v1/state：10 Hz 心跳| X
+  A -->|arm/v1/event＋state| S
+  S <-->|物品位置＋arm_receipts 任務帳本| D[(SQLite)]
+  S -->|workbench/arm_result：DB 交易後回執| X
+  X -->|整批成功或部分失敗| C
+  C --> T[VoiceLoop＋Windows TTS\n等待提示／最終回覆]
+  T --> U
+  UI[控制室 8765\n內嵌對話 8767／3D 8768] -->|啟停節點／啟用語音| C
+  UI -->|3D 控制頁：停止／恢復| A
+  S -->|workbench/state| UI
+```
+
+連續對話的 `pick`／`place`／`restore`／`tidy` 是工作台業務動作，先由 Inventory 算出物品與來源／目的地，再由 Chat 轉成手臂 **handover**。例如「幫我拿我的筆」是完整搬到桌面，並非只夾起停在空中。手臂低階 `pick`／`place` 可在 3D 頁或 API 分別測試。`set_home` 設定物品歸位位置，與手臂 `home` 回待命姿態不同。
+
+身分來源可由對話頁「略過聲紋身分檢查（測試）」暫時改為指定手動使用者，透過 Chat `/api/identity` 套用；不停止聲紋發布節點，也不修改其他會話。切換清除模型歷史，下一輪才生效。未指定的手動模式可精確核對口述姓名後綁定，聲紋模式則不以口述姓名覆寫觀測。
+
+同一輪會等待手臂與資料庫回報，多件逐一執行；下一輪可再查詢或搬運。執行中維持單輪互斥，尚不支援用語音插話取消搬運；急停使用 3D 控制頁。聲紋與方向節點仍是模擬資料，未擷取真實聲紋。
+
+### 1.2 全部節點與相容入口
+
+新增 [手臂 v1 契約與 3D 模擬](ARM_API_V1.md) 及 [LLM／語音／資料庫連動](ARM_CHAT_INTEGRATION.md)。3D 連動模式已由 Chat 逐件派送、state 接收事件更新 DB，再回報 Chat；實體手臂尚未整合。
+
 實線為已實作路徑，虛線為外部待接功能。Chat 與舊 Agent 是替代模式，不應同時處理同一輸入。
 
 ```mermaid
@@ -37,6 +73,8 @@ flowchart TB
     RES[Topic: /project_a/agent/result]
     TRACE[Topic: /project_a/chat/trace]
     ARM[Topic: /project_a/arm/command]
+    SIM[workbench_arm_sim / 3D HTTP 8768]
+    V1[arm/v1 command / control / event / state]
     SP[Topic: /project_a/speech/command]
     SN[workbench_speaker]
     LOG[ROS /rosout + 子程序 stdout/stderr]
@@ -67,9 +105,18 @@ flowchart TB
   ST --> SNAP
   SNAP --> MON
   SNAP --> AD
-  CC --> CA --> ARM
+  CC --> CA
+  CA -->|一般派送相容模式| ARM
   OLD --> ARM
   ARM -.-> ROB
+  ARM -->|選用舊命令轉接| SIM
+  AD -->|啟停| SIM
+  WEB <-->|3D 操作與監控| SIM
+  SIM <--> V1
+  CC -->|3D 連動 handover| V1
+  V1 -->|event 與 state| ST
+  V1 -->|進度與心跳| CC
+  ST -->|workbench/arm_result 已提交 DB| CC
   ROB -.->|確認完成後可呼叫 move 登記 / 尚無自動回報節點| ST
   CC --> RES --> AD
   OLD --> RES
@@ -95,9 +142,10 @@ flowchart TB
 | mock_speaker / mock_speaker_identity | ROS 參數 user_id、location、azimuth_deg | 每 0.5 秒發布模擬聲紋與方位；目前不接收音訊 |
 | chat / workbench_chat | agent/input、identity、HTTP 8767、內部 Jarvis ASR 文字 | 結合對話記憶、當輪身分、方向與文字；Ollama 工具循環、Inventory、手臂派送、結果與 trace |
 | agent / workbench_agent | agent/input | 舊版句型／Qwen 工具選擇，單次 Inventory 查詢或動作；結果、語音與手臂命令。不消費聲紋 Topic |
-| state / workbench_state | Inventory Service | 驗證資料與位置規則，查 SQLite、規劃任務；模擬模式更新位置；發布資料快照 |
+| state / workbench_state | Inventory Service、可選 arm/v1/event 與 state | 查詢、規劃、發布快照；3D 連動時依里程碑更新位置及持久任務帳本、回報 arm_result；舊即時模擬直接更新位置 |
 | monitor / workbench_monitor | workbench/state | WSLg 圖形化物品分布，沒有業務請求 API |
 | speaker / workbench_speaker | speech/command | Windows 已安裝中文語音依序播放；不發布播放完成 Topic |
+| arm_sim / workbench_arm_sim | arm/v1/command、control、快照；可選舊命令 | 3D 模擬延遲與故障、發布 event/state；DB 由 state 依回報更新 |
 
 Ollama、SQLite、Windows TTS、parec/paplay 不是本套件 ROS 節點。`plan` 與 `inventory` 是 CLI；其他組員應透過 ROS 契約對接，避免依賴 SQLite 檔案格式或直接改正式資料庫。
 
@@ -157,21 +205,36 @@ Jarvis 使用獨立 worker（預設 Qwen3-ASR-0.6B）並在 Chat 內直接 submi
 
 ```mermaid
 sequenceDiagram
-  participant C as Chat或Agent
+  participant C as Jarvis Chat
   participant S as State
   participant D as SQLite
-  participant R as 外部手臂端
+  participant R as 3D手臂模擬器
   C->>S: pick/place/restore/tidy
   S->>D: 檢查唯一物品、來源、目的地、歸位規則
-  alt simulate_motion=true
+  alt arm_tracking=true：目前主要模式
+    S-->>C: tasks + arm_backend=v1_sim
+    loop 每件物品，前一件完成才派下一件
+      C->>R: arm/v1/command handover
+      R-->>S: accepted，包含完整request
+      S->>D: 建立任務帳本
+      R-->>C: object_found、phase_changed、state
+      R-->>S: pick_completed
+      S->>D: location = GRIPPER
+      R-->>S: place_completed，verified=true
+      S->>D: location = 目的地
+      R-->>S: task_completed
+      S-->>C: workbench/arm_result，交易已完成
+    end
+    C-->>C: LLM 整理結果，VoiceLoop 最終播報
+  else simulate_motion=true：舊即時資料模擬
     S->>D: 同一交易更新整批location
     S-->>C: tasks + simulated=true
     S-->>C: workbench/state 新快照
     Note over C,R: 不發布實體手臂命令
-  else simulate_motion=false
+  else 兩參數皆false：舊一般派送
     S-->>C: tasks，尚未更新位置
     C-->>R: arm/command 每件物品一筆
-    Note over C,R: 目前無完成回報Topic或Action
+    Note over C,R: 此相容路徑不等待v1完成回報
     R->>S: 外部確認完成後可用move登記（待整合）
     S->>D: 更新登記位置
     S-->>C: 新快照
@@ -180,17 +243,17 @@ sequenceDiagram
 
 `set_home` 只改預設收納位置，`move` 只改目前登記位置，兩者不是搬運指令。`place` 可放預設位置、工作檯桌面或交付區；`pick` 預設拿到工作檯桌面；`restore` 回各自預設位置；`tidy` 只處理工作檯桌面上的物品。
 
-一般模式的「已派送」不代表手臂完成；當前沒有 ROS Action server、取消介面、物理驗證、手臂狀態／失敗回傳及座標查詢 API。架構提案中的這些功能不可當作已部署端點。
+一般模式的「已派送」不代表完成。主要的 3D 連動模式已有 v1 狀態、失敗、取消與急停回報，以及資料庫確認；仍使用 JSON Topic，沒有 ROS Action server，也沒有實體感測驗證。取放失敗、持物及位置不確定的處理見 [ARM_CHAT_INTEGRATION.md](ARM_CHAT_INTEGRATION.md)。
 
 ## 6. 部署與測試邊界
 
 Ubuntu-D 工作區 `/mnt/d/Robotics/project_a_ws`；Windows 對應 `D:\Robotics\project_a_ws`。admin 與 chat 只監聽 127.0.0.1，分別預設 8765、8767，瀏覽器透過 WSL localhost 轉送存取。對接其他電腦時應使用 ROS 網路／domain 配置，不能假設上述 HTTP 已開放遠端存取。
 
-admin 可管理 state、chat、agent、monitor、mock_speech、microphone、speaker、mock_speaker。聲紋區可套用模擬參數、查看觀測；Jarvis 停止時可選身分來源，下次啟動生效。也可從終端啟動 `chat --ros-args -p use_speaker_identity:=true`，避免與 admin 已啟動的 chat 重複。admin 切換 chat／agent 會停止由它管理的另一版本；外部程序需從原終端停止。
+admin 可管理 state、chat、agent、monitor、mock_speech、microphone、speaker、mock_speaker、arm_sim。聲紋區可套用模擬參數、查看觀測；Jarvis 停止時可選身分來源，下次啟動生效。也可從終端啟動 `chat --ros-args -p use_speaker_identity:=true`，避免與 admin 已啟動的 chat 重複。admin 切換 chat／agent 會停止由它管理的另一版本；外部程序需從原終端停止。
 
-`scripts/chat_demo.py` 使用資料庫副本與預設 domain 88；正式 state 預設 simulate_motion=false，admin 的 state 啟動預設 mode=simulation。對接寫入驗收必須使用副本。
+`scripts/chat_demo.py` 使用資料庫副本與預設 domain 88，自動啟動 state（arm_tracking=true）、arm_sim、chat。主控台模式預設選 3D 連動；直接呼叫 admin API 未提供 mode 時仍保留舊 simulation 預設。對接寫入驗收必須使用副本。
 
-本次僅整理文件，以程式碼核對端點與流程，未重新執行實體音訊或手臂測試。聲紋模擬先前已完成 ROS 傳輸、模型情境、歷史隔離與過期測試；不代表真實辨識或定位已驗證。
+3D 連動的完整時序、回執、延遲與恢復規則見 [ARM_CHAT_INTEGRATION.md](ARM_CHAT_INTEGRATION.md)。上方舊派送時序保留作為 normal 模式對接，不代表連動模式的完成語意。
 
 ## 7. 原始碼定位
 

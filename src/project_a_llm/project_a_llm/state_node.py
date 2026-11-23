@@ -5,6 +5,8 @@ import os
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import time
+import uuid
 
 import rclpy
 from rclpy.node import Node
@@ -25,6 +27,20 @@ class StateNode(Node):
         self.db.row_factory = sqlite3.Row
         initialize(self.db)
         self.simulate_motion = self.declare_parameter("simulate_motion", False).value
+        self.arm_tracking = self.declare_parameter("arm_tracking", False).value
+        self.tracker = None
+        self.arm_seen, self.arm_boot = time.monotonic(), None
+        if self.arm_tracking:
+            if self.simulate_motion:
+                raise ValueError('arm_tracking 與 simulate_motion 不可同時開啟')
+            from project_a_llm.arm_tracking import ArmTracking
+            self.tracker = ArmTracking(self.db)
+            self.arm_result = self.create_publisher(String, '/project_a/workbench/arm_result', 100)
+            self.arm_control = self.create_publisher(String, '/project_a/arm/v1/control', 10)
+            self.create_subscription(String, '/project_a/arm/v1/event', self.track_arm, 100)
+            self.create_subscription(String, '/project_a/arm/v1/state', self.arm_heartbeat,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+            self.create_timer(1.0, self.arm_watchdog)
         self.publisher = self.create_publisher(
             String, "/project_a/workbench/state",
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -32,6 +48,34 @@ class StateNode(Node):
         self.version = None
         self.refresh()
         self.create_timer(1.0, self.refresh)
+
+    def arm_heartbeat(self, msg):
+        data = json.loads(msg.data)
+        if self.arm_boot and self.arm_boot != data['boot_id']:
+            self.abandon_arm('ARM_RESTARTED')
+        self.arm_seen, self.arm_boot = time.monotonic(), data['boot_id']
+
+    def abandon_arm(self, reason):
+        for receipt in self.tracker.abandon(reason):
+            self.arm_result.publish(String(data=json.dumps(receipt)))
+        self.refresh(force=True)
+
+    def arm_watchdog(self):
+        if self.tracker.busy() and time.monotonic()-self.arm_seen > 3:
+            self.abandon_arm('ARM_OFFLINE')
+
+    def track_arm(self, msg):
+        try:
+            receipt = self.tracker.consume(json.loads(msg.data))
+            if receipt:
+                self.refresh(force=True)
+                self.arm_result.publish(String(data=json.dumps(receipt, ensure_ascii=False)))
+                if receipt['execution'] == 'tracking_error':
+                    self.arm_control.publish(String(data=json.dumps(dict(schema_version='1.0',
+                        request_id=str(uuid.uuid4()), command='cancel', sent_at=time.time(),
+                        target_request_id=receipt['request_id']))))
+        except (ValueError, KeyError, TypeError, sqlite3.Error) as error:
+            self.get_logger().error('Arm tracking: ' + str(error))
 
     def refresh(self, force=False):
         version = self.db.execute("PRAGMA data_version").fetchone()[0]
@@ -46,8 +90,12 @@ class StateNode(Node):
     def handle_request(self, req, res):
         try:
             command = {key: getattr(req, key) for key in ("action", "item", "location", "person")}
+            if self.tracker and self.tracker.busy() and req.action in ('pick', 'place', 'restore', 'tidy', 'move', 'set_home'):
+                raise ValueError('手臂正在執行，請等待完成回報；目前僅可查詢。')
             with self.db:
                 data = execute(self.db, command, req.text, req.user_id)
+                if self.tracker and 'tasks' in data:
+                    data['arm_backend'] = 'v1_sim'
                 if self.simulate_motion and "tasks" in data:
                     for task in data["tasks"]:
                         changed = self.db.execute(

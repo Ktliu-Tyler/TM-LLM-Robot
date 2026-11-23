@@ -1,0 +1,174 @@
+"""ROS arm API simulator plus an offline local 3D dashboard. Never drives hardware."""
+import json
+import threading
+import time
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, DurabilityPolicy
+from std_msgs.msg import String
+
+from project_a_llm.arm_sim_core import ArmSimulator, PREFIX, ProtocolError
+
+
+class ArmSimNode(Node):
+    def __init__(self):
+        super().__init__("workbench_arm_sim")
+        self.port = self.declare_parameter("port", 8768).value
+        self.accept_legacy = self.declare_parameter("accept_legacy", False).value
+        self.lock = threading.RLock()
+        self.events_pub = self.create_publisher(String, PREFIX + "/event", 100)
+        self.state_pub = self.create_publisher(String, PREFIX + "/state",
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.engine = ArmSimulator(self.publish_event)
+        self.latest_snapshot = None
+        self.legacy = OrderedDict()
+        self.create_subscription(String, PREFIX + "/command", lambda m: self.receive(m, False), 10)
+        self.create_subscription(String, PREFIX + "/control", lambda m: self.receive(m, True), 10)
+        self.create_subscription(String, "/project_a/workbench/state", self.receive_world,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        if self.accept_legacy:
+            self.create_subscription(String, "/project_a/arm/command", self.receive_legacy, 10)
+        self.create_timer(0.02, self.tick)
+        self.create_timer(0.1, self.publish_state)
+
+    def publish_event(self, event):
+        self.events_pub.publish(String(data=json.dumps(event, ensure_ascii=False)))
+
+    def receive(self, message, control):
+        with self.lock:
+            try:
+                self.engine.submit(json.loads(message.data), control)
+            except (ValueError, TypeError) as error:
+                self.engine.reject("", "INVALID_JSON", str(error))
+
+    def receive_world(self, message):
+        try:
+            data = json.loads(message.data)
+            objects = {o["object_id"]: o["location"] for o in data["objects"]}
+            with self.lock:
+                self.latest_snapshot = objects
+                # Only initialize an unused world; later snapshots never teleport objects.
+                if not self.engine.world_used and not self.engine.active:
+                    self.engine.reset_world(objects)
+        except (ValueError, TypeError, KeyError) as error:
+            self.get_logger().warning("World snapshot not imported: " + str(error))
+
+    def receive_legacy(self, message):
+        with self.lock:
+            try:
+                data = json.loads(message.data)
+                if data["api"] not in ("place_object", "return_object"):
+                    raise ValueError("Unsupported legacy API")
+                rid = data["task_id"]
+                if not isinstance(rid, str):
+                    raise ValueError("task_id must be a string")
+                fingerprint = json.dumps(data, sort_keys=True, ensure_ascii=False)
+                if rid in self.legacy and self.legacy[rid][0] == fingerprint:
+                    command = self.legacy[rid][1]
+                else:
+                    command = dict(schema_version="1.0", request_id=rid, command="handover",
+                        sent_at=time.time(), timeout_sec=60, user_id=data.get("user_id", ""),
+                        object_id=data["args"]["object_id"], source_location=data["args"]["source_location"],
+                        target_location=data["args"]["target_location"])
+                    if rid not in self.legacy:
+                        self.legacy[rid] = (fingerprint, command)
+                    if len(self.legacy) > 1024:
+                        self.legacy.popitem(last=False)
+                self.engine.submit(command)
+            except (ValueError, TypeError, KeyError) as error:
+                self.engine.reject("", "INVALID_LEGACY_COMMAND", str(error))
+
+    def tick(self):
+        with self.lock:
+            self.engine.tick()
+
+    def publish_state(self):
+        with self.lock:
+            self.state_pub.publish(String(data=json.dumps(self.engine.snapshot(), ensure_ascii=False)))
+
+    def snapshot(self):
+        with self.lock:
+            return dict(**self.engine.snapshot(), events=list(self.engine.events),
+                        accept_legacy=self.accept_legacy, snapshot_available=self.latest_snapshot is not None)
+
+
+def make_server(node):
+    page = Path(__file__).with_name("arm_sim.html").read_bytes()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def respond(self, status, data, content_type="application/json; charset=utf-8"):
+            body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def allowed(self):
+            hosts = {f"localhost:{node.port}", f"127.0.0.1:{node.port}"}
+            return self.headers.get("Host") in hosts and self.headers.get("Origin") in (None, *["http://" + h for h in hosts])
+
+        def do_GET(self):
+            if not self.allowed():
+                return self.respond(403, {"error": "Local access only"})
+            path = urlsplit(self.path).path
+            if path == "/":
+                return self.respond(200, page, "text/html; charset=utf-8")
+            if path == "/api/state":
+                return self.respond(200, node.snapshot())
+            self.respond(404, {"error": "Not found"})
+
+        def do_POST(self):
+            if not self.allowed() or self.headers.get("X-Arm-Sim") != "1":
+                return self.respond(403, {"error": "Local simulation UI required"})
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                if not 0 < length <= 16384:
+                    raise ValueError("Invalid request size")
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict):
+                    raise ValueError("Object required")
+                with node.lock:
+                    if self.path in ("/api/command", "/api/control"):
+                        event = node.engine.submit(data, self.path == "/api/control")
+                        return self.respond(409 if event["event"] == "rejected" else 202, event)
+                    if self.path == "/api/config":
+                        return self.respond(200, dict(config=node.engine.configure(data)))
+                    if self.path == "/api/world":
+                        if set(data) != {"source"} or data["source"] not in ("demo", "snapshot"):
+                            raise ValueError("source must be demo or snapshot")
+                        if data["source"] == "snapshot" and node.latest_snapshot is None:
+                            raise ValueError("No workbench snapshot received")
+                        node.engine.reset_world(node.latest_snapshot if data["source"] == "snapshot" else None)
+                        return self.respond(200, {"ok": True})
+                self.respond(404, {"error": "Not found"})
+            except (ValueError, TypeError) as error:
+                self.respond(400, dict(error=str(error), code=getattr(error, "code", "INVALID_REQUEST")))
+
+    return ThreadingHTTPServer(("127.0.0.1", node.port), Handler)
+
+
+def main():
+    rclpy.init()
+    node = ArmSimNode()
+    server = make_server(node)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    node.get_logger().info(f"SIMULATION ONLY: http://localhost:{node.port}; legacy bridge={node.accept_legacy}")
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.shutdown()
+        server.server_close()
+        node.destroy_node()
+        rclpy.try_shutdown()

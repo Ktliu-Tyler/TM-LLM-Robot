@@ -2,7 +2,7 @@
 from uuid import NAMESPACE_URL, uuid5
 
 
-def finish_action(args, actor, turn_id, data, publish, emit):
+def finish_action(args, actor, turn_id, data, publish, emit, arm_execute=None):
     action = args["action"]
     if "clarification" in data:
         return {**data, "execution": "clarify"}
@@ -10,6 +10,10 @@ def finish_action(args, actor, turn_id, data, publish, emit):
         receipt = {**data, "execution": "updated", "physical_completion": False}
     elif data.get("simulated"):
         receipt = {**data, "execution": "simulated", "physical_completion": False}
+    elif data.get('arm_backend') == 'v1_sim':
+        if arm_execute is None:
+            raise RuntimeError('尚未連接 v1 手臂執行器')
+        receipt = {**data, **arm_execute(data['tasks'], actor, turn_id, emit)}
     else:
         commands = []
         for task in data["tasks"]:

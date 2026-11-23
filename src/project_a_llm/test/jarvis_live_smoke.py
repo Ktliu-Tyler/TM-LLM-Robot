@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 
 def main():
+    arm_test = os.getenv('PROJECT_A_TEST_ARM') == '1'
     wake_name = os.getenv("PROJECT_A_TEST_WAKE_NAME", "Jarvis")
     wake_threshold = float(os.getenv("PROJECT_A_TEST_WAKE_THRESHOLD", "0.25"))
     root = Path(__file__).resolve().parents[3]
@@ -43,6 +44,8 @@ foreach ($item in $items) {
 '''
             fixtures = [("wake", wake_name, "en-US"), ("query", "我的筆在哪裡？", "zh-TW"),
                         ("followup", "那它的預設歸位位置呢？", "zh-TW"), ("end", "任務結束", "zh-TW")]
+            if arm_test:
+                fixtures[1] = ('query', '幫我把我的筆拿到工作檯桌面。', 'zh-TW')
             payload = [{"text": text, "culture": culture, "path": subprocess.check_output(
                 ["wslpath", "-w", str(directory/(name+".wav"))], text=True).strip()} for name, text, culture in fixtures]
             subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -52,6 +55,8 @@ foreach ($item in $items) {
             with sqlite3.connect(f"file:{root/'data/workbench.sqlite3'}?mode=ro", uri=True) as db:
                 with sqlite3.connect(dbpath) as dest:
                     db.backup(dest)
+                    if arm_test:
+                        dest.execute("UPDATE objects SET location=home_location")
             def dump():
                 with sqlite3.connect(dbpath) as db:
                     return list(db.iterdump())
@@ -59,7 +64,11 @@ foreach ($item in $items) {
             env = dict(os.environ, ROS_DOMAIN_ID="87", PROJECT_A_DB=str(dbpath),
                 PROJECT_A_VOICE_SOURCE=source+".monitor", PROJECT_A_TTS_SINK=sink,
                 PROJECT_A_VOICE_IDLE_SECONDS="8", HF_HUB_OFFLINE="1")
-            for name, extra in [("state", []), ("chat", ["--ros-args", "-p", "port:=18767"])]:
+            nodes = [("state", ['--ros-args','-p','arm_tracking:=true'] if arm_test else [])]
+            if arm_test:
+                nodes.append(('arm_sim', ['--ros-args','-p','port:=18769']))
+            nodes.append(("chat", ["--ros-args", "-p", "port:=18767"]))
+            for name, extra in nodes:
                 log = open(directory/(name+".log"), "w+")
                 logs.append(log)
                 processes.append(subprocess.Popen(["ros2", "run", "project_a_llm", name, *extra],
@@ -110,6 +119,12 @@ foreach ($item in $items) {
             assert first["voice"]["diagnostics"]["hit_count"] >= 1
             print("FIRST_TURN", json.dumps(first["turns"][-1], ensure_ascii=False), flush=True)
             assert any(e["kind"]=="tool_end" for e in first["events"])
+            if arm_test:
+                assert any(e['kind']=='action_result' and e['result']['execution']=='simulated_completed' for e in first['events'])
+                with sqlite3.connect(dbpath) as db:
+                    assert db.execute("SELECT location FROM objects WHERE object_id='P01'").fetchone()[0]=='工作檯桌面'
+                assert any(e['kind']=='arm_progress' for e in first['events'])
+                print('PASS voice -> LLM -> delayed arm -> DB -> final TTS', flush=True)
             print("ANSWER",first["turns"][-1].get("final"),flush=True)
             until(lambda s:"paplay --device "+sink in subprocess.check_output(
                 ["ps", "-eo", "args"], text=True), "final WAV playback started", 15)
@@ -127,8 +142,9 @@ foreach ($item in $items) {
             until(lambda s:s["voice"]["phase"]=="waiting_wake" and any(e["kind"]=="voice_idle_timeout" for e in s["events"]), "idle timeout -> standby", 45)
             api("/api/voice", {"session_id":sid,"action":"stop"})
             final = until(lambda s:not s["voice"]["active"], "stop releases microphone", 15)
-            assert dump()==before
-            print("PASS database unchanged",flush=True)
+            if not arm_test:
+                assert dump()==before
+                print("PASS database unchanged",flush=True)
             print(json.dumps({"voice_events":[e for e in final["events"] if e["kind"].startswith("voice_")]},ensure_ascii=False),flush=True)
         finally:
             for proc in processes:

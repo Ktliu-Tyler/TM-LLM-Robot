@@ -190,7 +190,8 @@ class VoiceLoop:
                     raise RuntimeError("語音輪次已變更")
                 return turn
             if not announced and time.monotonic()-started >= 4:
-                self.speak("我正在查詢資料，請稍等。" if "Inventory" in state else "我還在處理，請稍等一下。", "progress_speech")
+                self.speak("手臂正在搬運，我會等完成回報。" if "手臂" in state else
+                           "我正在查詢資料，請稍等。" if "Inventory" in state else "我還在處理，請稍等一下。", "progress_speech")
                 announced = True
                 self.update("processing")
         return None

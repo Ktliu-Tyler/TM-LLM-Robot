@@ -1,5 +1,7 @@
 # 工作台 Agent 操作與 ROS 2 介面
 
+新增 [手臂 API v1 與 3D 模擬節點](../../docs/ARM_API_V1.md)：`ros2 run project_a_llm arm_sim`，預設 HTTP 8768，可從主控台啟停。提供 pick/place/handover/home、停止／恢復、事件與狀態；不控制實體手臂。[3D 連動模式](../../docs/ARM_CHAT_INTEGRATION.md) 已由 Jarvis 等待手臂回報，state 更新 SQLite；下方舊 Agent 流程保留作為相容模式說明。
+
 完整主控台操作見 [CONSOLE_USER_GUIDE.md](../../docs/CONSOLE_USER_GUIDE.md)。主控台新增 mock_speaker 管理與 `/api/speaker` 原子設定，`/api/control` 的 Chat 啟動可帶 `use_speaker_identity`；格式見最新 API 文件。
 
 現行全系統請先看 [完整節點架構圖](../../docs/NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](../../docs/NODE_API_CONTRACTS.md)。下方包含早期 Agent 的操作與歷史驗證紀錄；新版 Chat 的結果格式、內部語音路徑與聲紋融合以新對接規格區分說明。

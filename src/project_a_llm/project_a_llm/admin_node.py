@@ -28,6 +28,7 @@ NODES = {key: "workbench_" + name for key, name in [
     ("state", "state"), ("chat", "chat"), ("agent", "agent"), ("monitor", "monitor"), ("mock_speech", "mock_speech"), ("microphone", "microphone"), ("speaker", "speaker")]}
 STATE = "/project_a/workbench/state"
 NODES["mock_speaker"] = "mock_speaker_identity"
+NODES["arm_sim"] = "workbench_arm_sim"
 
 
 class Console(Node):
@@ -35,6 +36,7 @@ class Console(Node):
         super().__init__("workbench_admin")
         self.port = self.declare_parameter("port", 8765).value
         self.chat_port = self.declare_parameter("chat_port", 8767).value
+        self.arm_port = self.declare_parameter("arm_port", 8768).value
         self.lock = threading.RLock()
         self.children = {}
         self.modes = {}
@@ -130,7 +132,8 @@ class Console(Node):
                                   mode=self.modes.get(key) if running else None)
             return dict(nodes=nodes, microphone=self.mic.copy(), snapshot=self.snapshot, received=self.received,
                         results=list(self.events), admin=self.get_name(), logs=str(self.directory), chat_port=self.chat_port,
-                        speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot()))
+                        speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot()),
+                        arm_port=self.arm_port)
 
     def capture(self, key, process):
         with process.stdout:
@@ -145,11 +148,13 @@ class Console(Node):
                 self.logs[key].info("PROCESS %s", line.rstrip())
         self.logs[key].info("EXIT %s", process.wait())
 
-    def control(self, key, action, mode, use_speaker_identity=False):
+    def control(self, key, action, mode, use_speaker_identity=False, accept_legacy=False):
         if key not in NODES or action not in ("start", "stop"):
             raise ValueError("未知節點操作")
         if not isinstance(use_speaker_identity, bool):
             raise ValueError("use_speaker_identity 必須為布林值")
+        if not isinstance(accept_legacy, bool):
+            raise ValueError("accept_legacy 必須為布林值")
         with self.lock:
             proc = self.children.get(key)
             if action == "stop":
@@ -177,6 +182,10 @@ class Console(Node):
                     raise ValueError("請先在原終端停止另一個 Agent，再切換版本")
             exe = Path(get_package_prefix("project_a_llm")) / "lib/project_a_llm" / key
             args = [str(exe)]
+            if key == "arm_sim":
+                args += ["--ros-args", "-p", f"port:={self.arm_port}",
+                         "-p", "accept_legacy:=" + str(accept_legacy).lower()]
+                self.modes[key] = "legacy" if accept_legacy else "isolated"
             if key == "chat":
                 args += ["--ros-args", "-p", f"port:={self.chat_port}",
                          "-p", "use_speaker_identity:=" + str(use_speaker_identity).lower()]
@@ -186,9 +195,10 @@ class Console(Node):
                 for name, value in self.speaker_config.items():
                     args += ["-p", name + ":=" + json.dumps(value, ensure_ascii=False)]
             if key == "state":
-                if mode not in ("simulation", "normal"):
+                if mode not in ("simulation", "normal", "arm_simulation"):
                     raise ValueError("請選擇運行模式")
                 args += ["--ros-args", "-p", "simulate_motion:=" + str(mode == "simulation").lower()]
+                args += ['-p', 'arm_tracking:=' + str(mode == 'arm_simulation').lower()]
                 self.modes[key] = mode
             env = dict(os.environ, PYTHONUNBUFFERED="1")
             if key == "microphone":
@@ -270,7 +280,7 @@ def serve(node):
                         raise ValueError("預期 JSON 物件")
                     if path == "/api/control":
                         node.control(data.get("node"), data.get("action"), data.get("mode", "simulation"),
-                                     data.get("use_speaker_identity", False))
+                                     data.get("use_speaker_identity", False), data.get("accept_legacy", False))
                         return self.respond(200, {"ok": True})
                     if path == "/api/speaker":
                         return self.respond(200, node.configure_speaker(data))

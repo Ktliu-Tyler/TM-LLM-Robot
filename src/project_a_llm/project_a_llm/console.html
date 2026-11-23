@@ -6,7 +6,8 @@
 </style>
 <header><h1>工作台控制室</h1><span id="connection">連線中</span></header>
 <div id="feedback" role="status"></div><main>
-<section><div class="head"><h2>節點管理</h2><select id="mode" aria-label="狀態節點啟動模式"><option value="simulation">模擬搬運</option><option value="normal">一般派送</option></select></div><div id="nodes" class="nodes"></div></section>
+<section class="wide"><div class="head"><h2>3D 手臂模擬與 API 測試</h2><div class="formrow"><button id="armReload">重新載入模擬視窗</button><a id="armOpen" target="_blank">另開 3D 視窗</a></div></div><label><input id="armLegacy" type="checkbox"> 接收舊版 Agent 的搬運命令（下次啟動生效，僅限隔離測試環境）</label><p id="armOffline">從節點管理啟動「3D 手臂模擬」。模擬器不控制實體手臂，也不寫資料庫。</p><iframe id="armFrame" title="3D 手臂模擬與 API 測試" style="display:none;width:100%;height:1080px;border:0;border-radius:10px"></iframe></section>
+<section><div class="head"><h2>節點管理</h2><select id="mode" aria-label="狀態節點啟動模式"><option value="arm_simulation">3D 手臂連動</option><option value="simulation">即時資料模擬（無手臂）</option><option value="normal">一般派送</option></select></div><div id="nodes" class="nodes"></div></section>
 <section><div class="head"><h2>工作台分布</h2><small id="last"></small></div><div class="zones" id="zones"></div><small id="users"></small></section>
 <section class="wide"><h2>模擬聲紋與方向</h2><div class="formrow"><label>Jarvis 身分來源 <select id="identityMode"><option value="manual">手動選人</option><option value="speaker">聲紋 Topic</option></select></label><small id="identityModeStatus"></small></div><p>切換身分來源前請停止 Jarvis，再選擇來源並重新啟動；重啟會清除對話記憶。</p><div class="formrow"><label>模擬使用者 <input id="speakerActor" maxlength="64" placeholder="U_A"></label><label>位置標籤 <input id="speakerLocation" maxlength="128" placeholder="front"></label><label>方位角 <input id="speakerAngle" type="number" min="-180" max="180" step="any" value="0"></label><button class="primary" id="speakerApply">套用模擬設定</button></div><small>先套用設定，再於節點管理啟動「模擬聲紋與方向」。運行中可直接套用切換使用者。空白 ID 表示未知；前方 0°、左正右負。此功能不錄音或辨識真實聲紋。</small><pre id="speakerObservation" aria-live="polite">等待聲紋觀測</pre></section>
 <section class="wide"><div class="head"><h2>Jarvis 語音對話與工具監控</h2><div class="formrow"><button id="jarvisReload">重新載入對話頁</button><a id="jarvisOpen" target="_blank">另開監控頁</a></div></div><p id="jarvisOffline">從節點管理啟動 Jarvis；與舊版 Agent 自動互斥切換。</p><iframe id="jarvisFrame" title="Jarvis 對話與 API 監控" style="display:none;width:100%;height:900px;border:0;border-radius:10px"></iframe></section><section><h2>舊版麥克風單次測試</h2><div class="formrow"><label>使用者 <input id="micActor" value="U_A"></label><button class="primary" id="record" disabled>錄音 5 秒</button></div><p id="micStatus" role="status"></p><pre id="transcript" aria-live="polite">等待辨識文字</pre></section>
@@ -17,6 +18,7 @@
 const $=id=>document.getElementById(id);
 const names={state:"資料庫狀態",chat:"Jarvis 對話 Agent（新版／含搬運）",agent:"語言模型 Agent（舊版／含搬運）",monitor:"桌面監看",mock_speech:"模擬語音",microphone:"麥克風（Qwen3-ASR）",speaker:"語音輸出（Windows）"};
 names.mock_speaker="模擬聲紋與方向";
+names.arm_sim="3D 手臂模擬";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
 let lastId="",busy=false;
 async function api(path,data){
@@ -27,10 +29,15 @@ for(const [key,title] of Object.entries(names)){
  const row=el("div","","row"), left=el("div",""), info=el("small","");
  left.append(el("strong",title),info);const button=el("button","");row.append(left,button);$("nodes").append(row);
  row.id="node-"+key;
- button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value,use_speaker_identity:$("identityMode").value==="speaker"});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
+ button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value,use_speaker_identity:$("identityMode").value==="speaker",accept_legacy:$("armLegacy").checked});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
  $("lognode").add(new Option(title,key));
 }
 function draw(s){
+ const armOnline=s.nodes.arm_sim.online,armUrl="http://"+location.hostname+":"+s.arm_port+"/";
+ $("armOpen").href=armUrl;$("armFrame").style.display=armOnline?"block":"none";$("armOffline").style.display=armOnline?"none":"block";
+ $("armLegacy").disabled=s.nodes.arm_sim.managed||armOnline;
+ if(s.nodes.arm_sim.managed)$("armLegacy").checked=s.nodes.arm_sim.mode==="legacy";
+ if(!armOnline)$("armFrame").removeAttribute("src");else if($("armFrame").getAttribute("src")!==armUrl)$("armFrame").src=armUrl;
  const chatRunning=s.nodes.chat.managed||s.nodes.chat.online;
  $("identityMode").disabled=chatRunning;
  if(s.nodes.chat.managed)$("identityMode").value=s.nodes.chat.mode==="speaker"?"speaker":"manual";
@@ -44,7 +51,7 @@ function draw(s){
  for(const [key,n] of Object.entries(s.nodes)){
   const row=$("node-"+key),button=row.querySelector("button");
   const state=n.managed?(n.online?"執行中":"啟動中"):(n.online?"外部啟動":n.exit_code?"已結束 ("+n.exit_code+")":"已停止");
-  row.querySelector("small").textContent="/"+n.name+" · "+state+(n.mode?" · "+({simulation:"模擬",normal:"一般",speaker:"聲紋身分",manual:"手動身分"}[n.mode]||n.mode):"");
+  row.querySelector("small").textContent="/"+n.name+" · "+state+(n.mode?" · "+({arm_simulation:"3D 連動",simulation:"即時模擬",normal:"一般",speaker:"聲紋身分",manual:"手動身分",legacy:"舊命令轉接",isolated:"v1 介面"}[n.mode]||n.mode):"");
   button.textContent=n.managed?"停止":n.online?"外部執行":"啟動";button.dataset.action=n.managed?"stop":"start";button.disabled=n.online&&!n.managed;
  }
  $("connection").textContent="● 已連線 · Ubuntu-D";$("mode").disabled=s.nodes.state.managed||s.nodes.state.online;
@@ -74,6 +81,7 @@ function draw(s){
 async function log(){const key=$("lognode").value,path="/logs/"+key;$("download").href=path;$("download").download=key+".log";const r=await fetch(path);if(r.ok&&key===$("lognode").value){const text=await r.text();$("log").textContent=text.trim().split("\n").slice(-45).join("\n")||"尚無紀錄"}}
 async function refresh(){if(busy)return;busy=true;try{draw(await api("/api/state"));await log()}catch(e){$("connection").textContent="連線中斷";$("feedback").textContent=e.message}finally{busy=false}}
 $("jarvisReload").onclick=()=>{const frame=$("jarvisFrame");if(frame.getAttribute("src"))frame.src=$("jarvisOpen").href;};
+$("armReload").onclick=()=>{const frame=$("armFrame");if(frame.getAttribute("src"))frame.src=$("armOpen").href;};
 $("lognode").onchange=log;$("example").onchange=e=>{if(e.target.value)$("message").value=e.target.value};
 $("send").onclick=async()=>{try{const e=await api("/api/send",{text:$("message").value,user_id:$("actor").value,target_zone:$("zone").value});lastId=e.utterance_id;$("sent").textContent=lastId;$("feedback").textContent="";await refresh()}catch(e){$("feedback").textContent=e.message}};
 $("record").onclick=async()=>{$("record").disabled=true;try{await api("/api/record",{user_id:$("micActor").value});$("micStatus").textContent="請開始說話";$("feedback").textContent=""}catch(e){$("feedback").textContent=e.message}await refresh()};

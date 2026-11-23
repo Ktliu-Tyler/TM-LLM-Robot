@@ -87,3 +87,20 @@ def test_service_failure_is_visible_and_recoverable():
                       lambda kind, **fields: events.append(kind))
     assert "tool_error" in events and "tool_end" not in events
     assert result[-1]["content"] == "目前無法查詢"
+
+
+def test_wrong_registration_tool_can_correct_before_dispatch():
+    actions = iter(['move', 'place'])
+    executed = []
+    class Model:
+        def stream(self, *args):
+            action = next(actions, None)
+            if action:
+                return dict(role='assistant', content='', tool_calls=[dict(function=dict(
+                    name='workbench_action', arguments=dict(action=action, item='筆', location='工作檯桌面')))])
+            return dict(role='assistant', content='完成')
+    def tool(args, actor):
+        executed.append(args['action'])
+        return dict(execution='simulated_completed', receipts=[])
+    run_turn(Model(), [], '把我的筆拿到桌面', 'U_A', False, tool, lambda *a, **k: None)
+    assert executed == ['place']
