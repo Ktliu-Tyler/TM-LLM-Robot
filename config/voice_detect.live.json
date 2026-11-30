@@ -1,0 +1,13 @@
+{
+  "enable_speaker_recognition": true,
+  "enable_localization": false,
+  "devices": [],
+  "sample_rate_hz": 48000,
+  "database": "data/speakers.json",
+  "project_a_profile_map": {},
+  "window_seconds": 1.5,
+  "speech_gap_seconds": 0.8,
+  "update_seconds": 0.5,
+  "threshold": 0.65,
+  "margin": 0.08
+}

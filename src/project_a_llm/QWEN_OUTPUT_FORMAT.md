@@ -41,7 +41,7 @@
 | 查看整個資料庫的狀態 | `status` | `""` | `""` | `""` |
 | 幫我處理一下 | `clarify` | `""` | `""` | `""` |
 
-- `item` 可填物品 ID 或名稱。`move` 需要唯一符合的物品及非空的新位置。`location` 用於寫入新位置，objects 也可用 location 限定桌面、交付區、單格或整個工具箱。
+- `item` 可填物品 ID 或名稱。`move` 需要唯一符合的物品及非空的新位置。`location` 用於寫入新位置，objects 也可用 location 限定工作檯桌面、左／前／右交付區、A、B、C 收納區。查詢「交付區」包含三區。
 - `person` 可填使用者 ID 或姓名。空字串表示不限使用者。`@me` 由套件依 CLI 的 `--user-id` 解析，且原句必須包含「我」。
 - 非空的物品、位置及一般使用者名稱或 ID 都必須出現在原句中。提示詞要求不明、複合、假設或否定指令使用 `clarify`。
 
@@ -51,12 +51,12 @@
 
 | action | CLI 回傳範例 |
 | --- | --- |
-| `move` | `{"object_id":"P01","previous_location":"A1","location":"工作檯桌面"}` |
-| `objects` | `{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"工作檯桌面","home_location":"A1"}]}` |
-| `users` | `{"users":[{"user_id":"U_B","name":"小林"}]}` |
-| `status` | `{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"工作檯桌面","home_location":"A1"}],"users":[{"user_id":"U_A","name":"小安"}],"locations":[{"location":"工作檯桌面","zone":"工作檯桌面","capacity":null}]}` |
-| `set_home` | `{"object_id":"P01","home_location":"B2","location":"A1"}` |
-| `place / restore / tidy` | `{"tasks":[{"object_id":"P01","source_location":"工作檯桌面","target_location":"A1"}]}`。CLI 只回傳規劃清單。 |
+| `move` | `{"object_id":"P01","previous_location":"A","location":"工作檯桌面"}` |
+| `objects` | `{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"工作檯桌面","home_location":"A"}]}` |
+| `users` | `{"users":[{"user_id":"U_B","name":"小林","storage_zone":"B"}]}` |
+| `status` | `{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"工作檯桌面","home_location":"A"}],"users":[{"user_id":"U_A","name":"小安","storage_zone":"A"}],"locations":[{"location":"工作檯桌面","zone":"工作檯桌面","capacity":null}]}` |
+| `set_home` | `{"object_id":"R01","home_location":"B","location":"B"}` |
+| `place / restore / tidy` | `{"tasks":[{"object_id":"P01","source_location":"工作檯桌面","target_location":"A"}]}`。CLI 只回傳規劃清單。 |
 | `clarify` | CLI 以非零狀態結束，在標準錯誤輸出文字「資料庫指令失敗：請明確指定一項查詢或位置更新。」 |
 
 ## plan · 擷取要查找或拿取的物品
@@ -99,7 +99,7 @@ Agent 在上述四欄格式的 action 列舉中另開放 `pick`，例如「幫�
 
 歸位擴充沿用原四欄。set_home 與 place 使用 item、location；restore 使用 item；tidy 清理桌面。明確的歸位與變更預設語句會直接解析，資料庫服務再驗證。具體範例見 ROS_AGENT.md。
 「我想要把橡皮擦拿去桌面」會解析成 {"action":"place","item":"橡皮擦","location":"桌面","person":""}，桌面是暫放位置。
-pick 未指定目的地時，Service 以工作檯桌面規劃搬運；明確指定交付區時以 place 指定該目的地。兩者均不修改預設儲位。
+pick 未指定目的地時，Service 以工作檯桌面規劃搬運；前往交付區時以 place 指定 `左交付區`、`前交付區` 或 `右交付區`。兩者均不修改預設儲位。
 
 ## Ollama 傳輸模板
 

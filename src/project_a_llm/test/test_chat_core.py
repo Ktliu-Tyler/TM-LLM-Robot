@@ -25,16 +25,16 @@ def test_followup_includes_history_and_tool_result():
             if len(seen) == 1:
                 return {"role": "assistant", "content": "", "tool_calls": [call(action="objects", item="P01")]}
             assert messages[-1]["role"] == "tool"
-            assert "A1" in messages[-1]["content"]
-            return {"role": "assistant", "content": "它在 A1。"}
+            assert "A" in messages[-1]["content"]
+            return {"role": "assistant", "content": "它在 A。"}
     history = [{"role": "user", "content": "我的筆是 P01"}, {"role": "assistant", "content": "了解"}]
     events = []
     result = run_turn(Model(), history, "它在哪", "U_A", False,
-                      lambda args, actor: {"location": "A1"},
+                      lambda args, actor: {"location": "A"},
                       lambda kind, **fields: events.append(kind))
     assert seen[0][1:3] == history
     assert result[0]["content"] == "它在哪"
-    assert result[-1]["content"] == "它在 A1。"
+    assert result[-1]["content"] == "它在 A。"
     assert events.index("tool_start") < events.index("tool_end") < events.index("model_end", events.index("tool_end"))
 
 
@@ -104,3 +104,27 @@ def test_wrong_registration_tool_can_correct_before_dispatch():
         return dict(execution='simulated_completed', receipts=[])
     run_turn(Model(), [], '把我的筆拿到桌面', 'U_A', False, tool, lambda *a, **k: None)
     assert executed == ['place']
+
+
+def test_clear_delivery_request_executes_before_model_guesses_source():
+    class Model:
+        def stream(self, messages, *args):
+            assert messages[-1]["role"] == "tool"
+            return dict(role="assistant", content="收到。")
+
+    executed = []
+
+    def tool(args, actor):
+        executed.append((args, actor))
+        return dict(execution="simulated_completed", receipts=[])
+
+    run_turn(Model(), [], "請把我的計算機拿到右交付區。", "U_C", False, tool, lambda *a, **k: None)
+    assert executed == [(dict(action="place", item="計算機", location="右交付區", person="@me"), "U_C")]
+
+
+def test_generic_delivery_asks_for_a_direction():
+    def unexpected(*args):
+        pytest.fail("ambiguous destination reached Inventory")
+
+    result = run_turn(None, [], "把筆送到交付區。", "U_A", False, unexpected, lambda *a, **k: None)
+    assert result[-1]["content"] == "請問要送到左交付區、前交付區，還是右交付區？"

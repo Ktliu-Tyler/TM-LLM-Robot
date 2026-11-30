@@ -17,7 +17,11 @@ from workbench_interfaces.srv import Inventory
 
 from project_a_llm.chat_core import Ollama, run_turn
 from project_a_llm.chat_voice import VoiceLoop
-from project_a_llm.speaker_identity import IdentityCache, TOPIC
+from project_a_llm.speaker_identity import DIRECTION_TOPIC, RECOGNITION_TOPIC, IdentityCache, TOPIC
+from project_a_llm.inventory import traditional
+from project_a_llm.workbench_layout import (
+    DELIVERY_GROUP, DELIVERY_LOCATIONS, delivery_mentions, lookup_scope, require_delivery_direction,
+)
 
 
 class ChatNode(Node):
@@ -36,18 +40,37 @@ class ChatNode(Node):
         self.sessions = {}
         self.lock = threading.RLock()
         self.use_speaker_identity = self.declare_parameter("use_speaker_identity", False).value
+        self.declare_parameter('speaker_source', 'auto' if self.use_speaker_identity else 'manual')
         self.speaker_identity = IdentityCache()
         self.create_subscription(String, TOPIC, self.receive_identity, 10)
+        self.create_subscription(String, RECOGNITION_TOPIC,
+                                 lambda msg: self.receive_identity(msg, 'recognition'), 10)
+        self.create_subscription(String, DIRECTION_TOPIC,
+                                 lambda msg: self.receive_identity(msg, 'direction'), 10)
         self.capacity = threading.BoundedSemaphore(1)
         self.voice = VoiceLoop(self)
         self.legacy_sessions = {}
         self.recent_inputs = {}
         self.create_subscription(String, "/project_a/agent/input", self.receive, 10)
 
-    def receive_identity(self, msg):
+    def speaker_context(self, speech_ended_at=None):
+        source = self.get_parameter('speaker_source').value
+        if source == 'manual':
+            return None
+        context = self.speaker_identity.snapshot(speech_ended_at=speech_ended_at,
+                                                 source=None if source == 'auto' else source)
+        # Per-profile similarities are for monitoring, not model input.
+        context.pop('scores', None)
+        return context
+
+    def receive_identity(self, msg, feature=None):
         try:
             with self.lock:
-                self.speaker_identity.update(json.loads(msg.data))
+                data = json.loads(msg.data)
+                if feature:
+                    self.speaker_identity.update_feature(data, direction=feature == 'direction')
+                else:
+                    self.speaker_identity.update(data)
         except (ValueError, TypeError) as error:
             self.get_logger().warning("Invalid speaker identity: " + str(error))
 
@@ -75,9 +98,10 @@ class ChatNode(Node):
                 if result:
                     self.results.publish(String(data=json.dumps(result, ensure_ascii=False)))
                 return
-            if self.use_speaker_identity:
-                with self.lock:
-                    actor = self.speaker_identity.snapshot()["user_id"]
+            with self.lock:
+                context = self.speaker_context()
+                if context is not None:
+                    actor = context['user_id']
             sid = self.legacy_sessions.get(actor)
             if sid not in self.sessions:
                 sid = self.new_session(actor)
@@ -168,6 +192,15 @@ class ChatNode(Node):
         for key, value in args.items():
             setattr(req, key, value)
         req.user_id = actor
+        if req.action in ("pick", "place", "move", "objects"):
+            scope = lookup_scope(traditional(req.location))
+            utterance = traditional(text)
+            if req.action in ("pick", "place", "move"):
+                require_delivery_direction(scope, utterance)
+            elif req.action == "objects" and scope in (DELIVERY_GROUP, *DELIVERY_LOCATIONS):
+                mentions = delivery_mentions(utterance)
+                if mentions and scope not in mentions:
+                    raise ValueError("請確認要查詢的交付區。")
         # Structured arguments may resolve pronouns from conversation history.
         # Preserve the explicit-rule check for home edits and registration intent.
         req.text = "我 " + " ".join(args.values())
@@ -199,7 +232,7 @@ class ChatNode(Node):
         return {**data, 'arm': {key: snapshot.get(key) for key in (
             'online', 'state', 'phase', 'held_object', 'active_request_id', 'progress', 'error')}}
 
-    def submit(self, sid, text, think, from_voice=False, event_id=None, legacy=False):
+    def submit(self, sid, text, think, from_voice=False, event_id=None, legacy=False, speech_ended_at=None):
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
             raise ValueError("請輸入 1–2000 字")
         if not isinstance(think, bool):
@@ -214,7 +247,7 @@ class ChatNode(Node):
             session["busy"] = True
             session["phase"] = "準備中"
             session["turns"].append(dict(turn_id=tid, user=text.strip(), content="", thinking="", error=""))
-            context = self.speaker_identity.snapshot() if self.use_speaker_identity and not session['bypass_speaker_identity'] else None
+            context = None if session['bypass_speaker_identity'] else self.speaker_context(speech_ended_at)
             session["turns"][-1]["speaker_context"] = context
             session["turns"][-1]["actor"] = context["user_id"] if context is not None else session["actor"]
             session['turns'][-1]['identity_source'] = ('manual_override' if session['bypass_speaker_identity'] else
@@ -229,6 +262,17 @@ class ChatNode(Node):
                 session = self.sessions[sid]
                 turn = session["turns"][-1]
                 actor, context = turn["actor"], turn["speaker_context"]
+            if actor and context and context.get('source') == 'voice_detect':
+                from project_a_llm.voice_detect_launch import mapped_profile
+                profile = actor
+                actor = mapped_profile(profile)
+                users = self.query(dict(action='users', item='', location='', person=actor), '')['users']
+                if not any(user['user_id'] == actor for user in users):
+                    context = dict(context, status='unregistered')
+                    actor = ''
+                context = dict(context, user_id=actor, profile_id=profile)
+                with self.lock:
+                    turn.update(actor=actor, speaker_context=context)
             from project_a_llm.chat_identity import declaration, resolve
             name = declaration(text)
             identity_reply = None
@@ -301,8 +345,10 @@ class ChatNode(Node):
             session = self.sessions[sid]
             return copy.deepcopy(dict(session_id=sid, model=self.model_name, actor=session["actor"],
                 bypass_speaker_identity=session['bypass_speaker_identity'],
+                speaker_observation=self.speaker_context(),
+                speaker_diagnostics=self.speaker_identity.snapshot(source='voice_detect', diagnostic=True),
                 identity_source='manual_override' if session['bypass_speaker_identity'] else
-                    'speaker' if self.use_speaker_identity else 'manual',
+                    'speaker' if self.get_parameter('speaker_source').value != 'manual' else 'manual',
                 busy=session["busy"], phase=session["phase"], turns=list(session["turns"]),
                 events=list(session["events"]), service_ready=self.inventory.service_is_ready(), voice=voice))
 
@@ -342,6 +388,9 @@ def make_server(node):
                     return self.respond(200, node.snapshot(sid))
                 except KeyError:
                     return self.respond(404, {"error": "會話不存在，請開始新對話"})
+            if url.path == '/api/voice/devices':
+                from project_a_llm.jarvis_microphones import microphone_options
+                return self.respond(200, microphone_options())
             self.respond(404, {"error": "Not found"})
 
         def do_POST(self):
@@ -376,7 +425,8 @@ def make_server(node):
                         think = data.get("think", False)
                         if not isinstance(think, bool):
                             raise ValueError("think 必須為布林值")
-                        node.voice.start(sid, think, data.get("wake_threshold"), data.get("wake_name", "Jarvis"))
+                        node.voice.start(sid, think, data.get('wake_threshold'), data.get('wake_name', 'Jarvis'),
+                                         data.get('microphone', ''))
                     else:
                         raise ValueError("未知語音操作")
                     return self.respond(200, {"ok": True})

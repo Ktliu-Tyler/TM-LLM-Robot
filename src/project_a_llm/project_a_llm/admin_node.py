@@ -22,12 +22,14 @@ from rclpy.parameter import Parameter
 from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
-from project_a_llm.speaker_identity import IdentityCache, TOPIC, validate_identity
+from project_a_llm.speaker_identity import DIRECTION_TOPIC, RECOGNITION_TOPIC, IdentityCache, TOPIC, validate_identity
+from project_a_llm.voice_detect_launch import live_settings, voice_detect_command, windows_inputs, write_live_settings
 
 NODES = {key: "workbench_" + name for key, name in [
     ("state", "state"), ("chat", "chat"), ("agent", "agent"), ("monitor", "monitor"), ("mock_speech", "mock_speech"), ("microphone", "microphone"), ("speaker", "speaker")]}
 STATE = "/project_a/workbench/state"
 NODES["mock_speaker"] = "mock_speaker_identity"
+NODES["voice_detect"] = "speaker_identity"
 NODES["arm_sim"] = "workbench_arm_sim"
 
 
@@ -38,13 +40,21 @@ class Console(Node):
         self.chat_port = self.declare_parameter("chat_port", 8767).value
         self.arm_port = self.declare_parameter("arm_port", 8768).value
         self.lock = threading.RLock()
+        self.speaker_operation = threading.Lock()
+        self.speaker_source = 'manual'
         self.children = {}
         self.modes = {}
         self.speaker_config = dict(user_id="", location="", azimuth_deg=0.0)
         self.identity = IdentityCache()
         self.identity_parameters = self.create_client(SetParametersAtomically,
             "/mock_speaker_identity/set_parameters_atomically")
+        self.chat_parameters = self.create_client(SetParametersAtomically,
+            "/workbench_chat/set_parameters_atomically")
         self.create_subscription(String, TOPIC, self.receive_identity, 10)
+        self.create_subscription(String, RECOGNITION_TOPIC,
+                                 lambda msg: self.receive_identity(msg, 'recognition'), 10)
+        self.create_subscription(String, DIRECTION_TOPIC,
+                                 lambda msg: self.receive_identity(msg, 'direction'), 10)
         self.mic = {"phase": "offline", "text": ""}
         self.snapshot = None
         self.received = None
@@ -69,10 +79,14 @@ class Console(Node):
                                  lambda msg: self.logs["chat"].info("TRACE %s", msg.data), 100)
         self.create_subscription(Log, "/rosout", self.roslog, 100)
 
-    def receive_identity(self, msg):
+    def receive_identity(self, msg, feature=None):
         try:
             with self.lock:
-                self.identity.update(json.loads(msg.data))
+                data = json.loads(msg.data)
+                if feature:
+                    self.identity.update_feature(data, direction=feature == 'direction')
+                else:
+                    self.identity.update(data)
         except (ValueError, TypeError) as error:
             self.get_logger().warning(str(error))
 
@@ -109,6 +123,71 @@ class Console(Node):
             self.snapshot = data
             self.received = datetime.now().astimezone().isoformat(timespec="seconds")
 
+    def voice_detect_settings(self):
+        _, settings = live_settings()
+        with self.lock:
+            users = (self.snapshot or {}).get('users', [])
+        return dict(settings, users=[dict(user_id=u['user_id'], name=u['name']) for u in users])
+
+    def save_voice_detect(self, data):
+        with self.speaker_operation:
+            restart = data.get('restart', False)
+            if not isinstance(restart, bool):
+                raise ValueError('restart 須為布林值')
+            node = self.report()['nodes']['voice_detect']
+            if restart and node['online'] and not node['managed']:
+                raise ValueError('外部啟動的聲紋節點請由原終端重啟')
+            if restart and node['managed'] and data.get('device') is None:
+                raise ValueError('套用執行中設定前請指定 Windows 麥克風')
+            users = {u['user_id'] for u in self.voice_detect_settings()['users']}
+            settings = write_live_settings(data, users)
+            if restart and node['managed']:
+                self.control('voice_detect', 'stop', None)
+                deadline = time.monotonic() + 5
+                while NODES['voice_detect'] in self.get_node_names() and time.monotonic() < deadline:
+                    time.sleep(.1)
+                self.control('voice_detect', 'start', None)
+            return settings
+
+    def set_speaker_source(self, source):
+        if source not in ('manual', 'mock', 'voice_detect', 'auto'):
+            raise ValueError('未知 Jarvis 身分來源')
+        with self.speaker_operation:
+            chat = self.report()['nodes']['chat']
+            chat_running = chat['online'] or chat['managed']
+            if chat_running and not chat['managed']:
+                raise ValueError('外部啟動的 Jarvis 請從原終端設定 speaker_source')
+            if source == 'voice_detect':
+                config = self.voice_detect_settings()
+                if config['profile_error'] or not config['profile_ids']:
+                    raise ValueError(config['profile_error'] or '聲紋 profile 沒有使用者')
+                if config['device'] is None:
+                    raise ValueError('請先設定 Windows WASAPI 麥克風編號並儲存')
+                nodes = self.report()['nodes']
+                if nodes['mock_speaker']['online'] or nodes['mock_speaker']['managed']:
+                    raise ValueError('請先停止模擬聲紋節點')
+                if not nodes['voice_detect']['online'] and not nodes['voice_detect']['managed']:
+                    self.control('voice_detect', 'start', None)
+            if chat_running:
+                if not self.chat_parameters.wait_for_service(timeout_sec=2):
+                    raise ValueError('Jarvis 身分參數服務未就緒')
+                request = SetParametersAtomically.Request()
+                request.parameters = [Parameter('speaker_source', value=source).to_parameter_msg()]
+                future = self.chat_parameters.call_async(request)
+                ready = threading.Event()
+                future.add_done_callback(lambda _: ready.set())
+                if not ready.wait(5):
+                    self.chat_parameters.remove_pending_request(future)
+                    raise ValueError('切換逾時，請查看 Jarvis 狀態')
+                response = future.result()
+                if response is None or not response.result.successful:
+                    raise ValueError('Jarvis 未接受來源切換，請確認已重啟至新版')
+            with self.lock:
+                self.speaker_source = source
+                if chat_running:
+                    self.modes['chat'] = 'manual' if source == 'manual' else 'speaker'
+        return dict(ok=True, source=source)
+
     def result(self, msg):
         event = json.loads(msg.data)
         with self.lock:
@@ -132,7 +211,8 @@ class Console(Node):
                                   mode=self.modes.get(key) if running else None)
             return dict(nodes=nodes, microphone=self.mic.copy(), snapshot=self.snapshot, received=self.received,
                         results=list(self.events), admin=self.get_name(), logs=str(self.directory), chat_port=self.chat_port,
-                        speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot()),
+                        speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot(diagnostic=True),
+                                     source=self.speaker_source, last_scored=self.identity.last_scored()),
                         arm_port=self.arm_port)
 
     def capture(self, key, process):
@@ -148,10 +228,10 @@ class Console(Node):
                 self.logs[key].info("PROCESS %s", line.rstrip())
         self.logs[key].info("EXIT %s", process.wait())
 
-    def control(self, key, action, mode, use_speaker_identity=False, accept_legacy=False):
+    def control(self, key, action, mode, use_speaker_identity=None, accept_legacy=False):
         if key not in NODES or action not in ("start", "stop"):
             raise ValueError("未知節點操作")
-        if not isinstance(use_speaker_identity, bool):
+        if use_speaker_identity is not None and not isinstance(use_speaker_identity, bool):
             raise ValueError("use_speaker_identity 必須為布林值")
         if not isinstance(accept_legacy, bool):
             raise ValueError("accept_legacy 必須為布林值")
@@ -162,7 +242,7 @@ class Console(Node):
                     raise ValueError("僅能停止由此管理介面啟動的程序")
                 proc.send_signal(signal.SIGINT)
                 try:
-                    proc.wait(timeout=4)
+                    proc.wait(timeout=9 if key == 'voice_detect' else 4)
                 except subprocess.TimeoutExpired:
                     proc.terminate()
                     try:
@@ -173,6 +253,11 @@ class Console(Node):
                 return
             if (proc and proc.poll() is None) or NODES[key] in self.get_node_names():
                 raise ValueError("節點已啟動")
+            if key in ('voice_detect', 'mock_speaker'):
+                other = 'mock_speaker' if key == 'voice_detect' else 'voice_detect'
+                child = self.children.get(other)
+                if (child and child.poll() is None) or NODES[other] in self.get_node_names():
+                    raise ValueError('請先停止另一個聲紋節點，再切換辨識來源')
             if key in ("agent", "chat"):
                 other = "chat" if key == "agent" else "agent"
                 other_proc = self.children.get(other)
@@ -182,14 +267,21 @@ class Console(Node):
                     raise ValueError("請先在原終端停止另一個 Agent，再切換版本")
             exe = Path(get_package_prefix("project_a_llm")) / "lib/project_a_llm" / key
             args = [str(exe)]
+            if key == 'voice_detect':
+                args = voice_detect_command()
             if key == "arm_sim":
                 args += ["--ros-args", "-p", f"port:={self.arm_port}",
                          "-p", "accept_legacy:=" + str(accept_legacy).lower()]
                 self.modes[key] = "legacy" if accept_legacy else "isolated"
             if key == "chat":
+                source = self.speaker_source
+                if use_speaker_identity is not None:
+                    source = 'auto' if use_speaker_identity else 'manual'
                 args += ["--ros-args", "-p", f"port:={self.chat_port}",
-                         "-p", "use_speaker_identity:=" + str(use_speaker_identity).lower()]
-                self.modes[key] = "speaker" if use_speaker_identity else "manual"
+                         "-p", "use_speaker_identity:=" + str(source != 'manual').lower(),
+                         '-p', 'speaker_source:=' + source]
+                self.speaker_source = source
+                self.modes[key] = 'manual' if source == 'manual' else 'speaker'
             if key == "mock_speaker":
                 args += ["--ros-args"]
                 for name, value in self.speaker_config.items():
@@ -280,10 +372,14 @@ def serve(node):
                         raise ValueError("預期 JSON 物件")
                     if path == "/api/control":
                         node.control(data.get("node"), data.get("action"), data.get("mode", "simulation"),
-                                     data.get("use_speaker_identity", False), data.get("accept_legacy", False))
+                                     data.get("use_speaker_identity"), data.get("accept_legacy", False))
                         return self.respond(200, {"ok": True})
                     if path == "/api/speaker":
                         return self.respond(200, node.configure_speaker(data))
+                    if path == '/api/voice-detect':
+                        return self.respond(200, node.save_voice_detect(data))
+                    if path == '/api/speaker-source':
+                        return self.respond(200, node.set_speaker_source(data.get('source')))
                     if path == "/api/record":
                         node.record(data)
                         return self.respond(200, {"ok": True})
@@ -293,6 +389,10 @@ def serve(node):
                     return self.respond(200, page, "text/html; charset=utf-8")
                 elif path == "/api/state":
                     return self.respond(200, node.report())
+                elif path == '/api/voice-detect':
+                    return self.respond(200, node.voice_detect_settings())
+                elif path == '/api/voice-detect/devices':
+                    return self.respond(200, {'devices': windows_inputs()})
                 elif path.startswith("/logs/"):
                     key = path.removeprefix("/logs/")
                     if key in NODES:

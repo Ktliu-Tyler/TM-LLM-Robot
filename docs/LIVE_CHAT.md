@@ -2,7 +2,7 @@
 
 從開啟主控台到聲紋設定、文字／語音測試、關閉與排錯，請依 [完整操作指南](CONSOLE_USER_GUIDE.md)。主控台已支援模擬聲紋節點啟停、即時觀測及 Jarvis 啟動時的身分來源選擇。
 
-跨組對接請參考 [現行完整架構圖](NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](NODE_API_CONTRACTS.md)，兩份文件依 2026-11-23 本機程式整理。
+跨組對接請參考 [現行完整架構圖](NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](NODE_API_CONTRACTS.md)，兩份文件已同步 2026-11-30 本機配置。
 
 獨立聲紋／方向模擬 Topic 與對話整合方式見 [SPEAKER_IDENTITY.md](SPEAKER_IDENTITY.md)。啟用 `use_speaker_identity:=true` 可讓每輪文字結合外部觀測的 user ID、位置與方向，預設仍使用手動選人。
 
@@ -95,14 +95,14 @@ python3 scripts/setup_jarvis_voice.py
 | 指令範例 | 動作 |
 | --- | --- |
 | 幫我拿我的筆 | pick：拿到工作檯桌面 |
-| 把我的筆放到交付區 | place：放到指定位置 |
+| 把我的筆放到右交付區 | place：放到指定位置 |
 | 把我的筆歸位 | restore：放回預設儲位 |
 | 清理桌面 | tidy：所有桌面物品依各自規則歸位 |
 | 清理桌面上我的東西 | tidy + @me：只整理本人的桌面物品 |
-| 把我的筆的預設位置改為 B2 | set_home：修改收納規則 |
+| 把尺的預設位置改為 B | set_home：修改收納規則 |
 | 將我的筆的位置登記為工作檯桌面 | move：只更新位置紀錄，不搬運 |
 
-清理桌面不含交付區。目的地沿用既有儲位、唯一物品與容量檢查；放置只允許物品預設儲位、桌面或交付區。模型可由歷史理解「它」，設定歸位規則仍要求當輪明確說出物品與位置。
+清理桌面只處理工作檯桌面。A／B／C 區分屬 U_A／U_B／U_C。放置可選物品預設儲位、工作檯桌面、左交付區、前交付區、右交付區。要求交付時請說出方向，例如「把我的筆放到左交付區」。問「交付區有什麼」會查三區。模型可由歷史理解「它」，設定歸位規則仍要求當輪明確說出物品與位置。
 
 同一輪完全相同的動作參數只執行一次；服務逾時後不自動重送。這是記憶體內防重，並非跨重啟的持久交易。一般模式回傳 execution=dispatched，表示已發布 Topic，尚未得到手臂完成回報；模擬模式為 simulated，且不發布手臂命令。set_home / move 即使在一般模式也會更新所選資料庫。
 
@@ -184,6 +184,8 @@ ROS_DOMAIN_ID=88 ros2 topic echo /project_a/chat/trace std_msgs/msg/String --ful
 
 ## 原始碼與驗證
 
+`U_C` 身分切換、計算機從 C 搬到右交付區，以及 SQLite 回執結果見 [三區多物品驗收紀錄](ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。
+
 | 檔案 | 用途 |
 | --- | --- |
 | [chat_node.py](../src/project_a_llm/project_a_llm/chat_node.py) | ROS 相容入口、HTTP、session、trace |
@@ -234,4 +236,6 @@ python3 src/project_a_llm/test/chat_actions_live_smoke.py
 
 若要中文名字，須改用中文／中英混合 KWS 模型並修改 chat_kws.py 的詞彙編碼與模型檔案對應；現有 BPE 英文設定不能直接替換中文模型檔。Qwen3-ASR 是喚醒後的整句辨識模型，換它不會改變目前的英文喚醒辨識能力。
 
-API：POST /api/voice 的 start 接受 wake_name、wake_threshold；wake 動作為待機時手動喚醒。GET /api/state 的 voice.diagnostics 為最新診斷，獨立於語音 phase，避免診斷事件覆蓋喚醒狀態或塞滿歷史。診斷不儲存錄音；程式協議使用固定 stdout，ASR 套件輸出轉向不會吞掉背景音訊事件。
+`GET /api/voice/devices` 回傳 `{devices:[{id,label}],warnings:[...]}`。`POST /api/voice` 的 `start` 接受 `wake_name`、`wake_threshold` 與 `microphone`。`microphone` 為空字串時沿用 `PROJECT_A_VOICE_SOURCE`（預設 `RDPSource`），也可傳清單中的 `pulse:RDPSource` 或 `wasapi:14`。Windows 輸入由 voice-detect 的 Python 環境開啟 WASAPI 共享收音，轉成 16 kHz、單聲道 PCM 供原喚醒與 ASR 使用。`wake` 為待機時手動喚醒。`GET /api/state` 的 `voice.microphone`、`voice.microphone_label` 與 `voice.diagnostics.source` 可核對選擇與音訊來源。
+
+「即時聲紋分數」取自真實聲紋 ROS 觀測，依相似度排序，顯示前兩名分差並標出門檻。觀測過期或音訊不足時清空分數。此處的聲紋比對分數與喚醒診斷的音量／KWS 門檻分屬不同功能。

@@ -1,6 +1,8 @@
 """Translate validated Inventory plans into the existing arm command contract."""
 from uuid import NAMESPACE_URL, uuid5
 
+from project_a_llm.workbench_layout import TEMPORARY_LOCATIONS
+
 
 def finish_action(args, actor, turn_id, data, publish, emit, arm_execute=None):
     action = args["action"]
@@ -21,7 +23,7 @@ def finish_action(args, actor, turn_id, data, publish, emit, arm_execute=None):
                 f"project_a/{action}/{turn_id}/{task['object_id']}/{task['target_location']}"))
             command = dict(utterance_id=turn_id, task_id=task_id, user_id=actor,
                 api="place_object" if action in ("pick", "place") and task["target_location"]
-                    in ("工作檯桌面", "交付區") else "return_object", args=task)
+                    in TEMPORARY_LOCATIONS else "return_object", args=task)
             publish(command)
             emit("arm_dispatch", api="/project_a/arm/command", command=command)
             commands.append(command)

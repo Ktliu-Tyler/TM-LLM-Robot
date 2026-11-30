@@ -1,8 +1,10 @@
 # 手臂搬運通訊契約 v1 與 3D 模擬驗收
 
-版本 1.0，2026-11-23。這份文件供主控、手臂與視覺組獨立對接。**實體手臂節點尚未撰寫；以下契約已有模擬器實作，可以測試命令、回報與錯誤流程。** 3D 模型使用示意連桿與逆運動學，不是 TM5 官方 CAD、控制器軌跡或碰撞驗證。
+通訊版本 1.0。文件更新於 2026-11-30。這份文件供主控、手臂與視覺組獨立對接。**實體手臂節點尚未撰寫；以下契約已有模擬器實作，可以測試命令、回報與錯誤流程。** 3D 模型使用示意連桿與逆運動學，不是 TM5 官方 CAD、控制器軌跡或碰撞驗證。
 
 主要使用入口是 **Jarvis 連續語音對話**，不是舊版單次 Agent。連續對話經 LLM／Inventory 規劃後，使用本文件的 handover API 逐件搬運，等待模擬手臂與 DB 回執再回覆。總圖見 [現行架構](NODE_ARCHITECTURE.md)，完整連動規則見 [ARM_CHAT_INTEGRATION.md](ARM_CHAT_INTEGRATION.md)。
+
+三個交付區的跨節點寫回與查詢結果見 [2026-11-30 三人工作台驗收紀錄](ARM_CHAT_INTEGRATION.md#2026-11-30-三人工作台驗收紀錄)。
 
 ### 控制指令速查
 
@@ -65,7 +67,7 @@ JSON 放在 String.data，不是自訂 ROS message。所有端點使用同一 RO
 | handover | object_id、source_location、target_location | 完整 pick + place 的單一任務；表示從來源搬到目的地，**不是與人接觸交接** |
 | home | 無物品／位置欄位 | 回到預先定義的待命姿態；夾爪須空；不等於重做編碼器原點、手眼校正或控制器 homing |
 
-同一時間只允許一個動作。忙碌時回 BUSY，不排隊。多物品必須逐件等待 task_completed 再送下一個。handover 的來源與目的地不可相同。放置到 A1/A2/B1/B2 時會檢查是否已有其他物品；桌面與交付區可容納多件（模擬顯示同標籤中心，沒有堆疊／碰撞物理）。
+同一時間只允許一個動作。忙碌時回 BUSY，不排隊。多物品必須逐件等待 task_completed 再送下一個。handover 的來源與目的地不可相同。A／B／C、桌面與三個交付區皆可放多件物品。模擬畫面會錯開同一區的物品模型，沒有堆疊或碰撞物理。
 
 ### 3.1 完整搬移請求
 
@@ -78,7 +80,7 @@ JSON 放在 String.data，不是自訂 ROS message。所有端點使用同一 RO
   "timeout_sec":60,
   "user_id":"U_A",
   "object_id":"P01",
-  "source_location":"A1",
+  "source_location":"A",
   "target_location":"工作檯桌面"
 }
 ```
@@ -93,16 +95,16 @@ JSON 放在 String.data，不是自訂 ROS message。所有端點使用同一 RO
 | user_id | 動作可選字串，≤64 字元；只追蹤來源，不是授權驗證 |
 | object_id／位置欄位 | 動作需要時必填非空字串，≤128 字元；不需要的欄位不可出現 |
 
-不接受未定義欄位、NaN／Infinity 或 bool 假裝數值。位置精確使用 A1、A2、B1、B2、工作檯桌面、交付區；API 不做自然語言模糊比對。上方時間是範例，測試時換成當前 time.time()。
+不接受未定義欄位、NaN／Infinity 或 bool 假裝數值。位置精確使用 `A`、`B`、`C`、`工作檯桌面`、`左交付區`、`前交付區`、`右交付區`。v1 及舊指令轉接都要求精確位置，舊格位代碼或單寫 `交付區` 會回 `UNKNOWN_LOCATION`。上方時間是範例，測試時換成當前 time.time()。
 
 ### 3.2 拆開取物與放物
 
 ```json
-{"schema_version":"1.0","request_id":"pick-001","command":"pick","sent_at":1795392000.0,"timeout_sec":30,"object_id":"P01","source_location":"A1"}
+{"schema_version":"1.0","request_id":"pick-001","command":"pick","sent_at":1795392000.0,"timeout_sec":30,"object_id":"P01","source_location":"A"}
 ```
 
 ```json
-{"schema_version":"1.0","request_id":"place-001","command":"place","sent_at":1795392010.0,"timeout_sec":30,"object_id":"P01","target_location":"交付區"}
+{"schema_version":"1.0","request_id":"place-001","command":"place","sent_at":1795392010.0,"timeout_sec":30,"object_id":"P01","target_location":"右交付區"}
 ```
 
 等待 pick 的 task_completed.outcome=SUCCEEDED 後再送 place；pick_completed 只是中間里程碑，不要用它提前併發另一個命令。持物狀態下再 pick／handover／home 會拒絕；先 place 才能做下一次取物或回原點。
@@ -172,7 +174,7 @@ pick 走前六段；place 走後五段；home 走 HOMING。事件順序為 accep
 ### 5.1 共同事件外層
 
 ```json
-{"schema_version":"1.0","boot_id":"boot-uuid","seq":3,"timestamp":1795392001.5,"simulated":true,"request_id":"move-20261123-001","event":"object_found","state":"BUSY","phase":"VERIFYING_SOURCE","object_id":"P01","location":"A1","evidence":{"method":"simulated_camera","confidence":1.0,"frame_id":"workbench","position_m":[-0.42,0.22,0.04]},"terminal":false}
+{"schema_version":"1.0","boot_id":"boot-uuid","seq":3,"timestamp":1795392001.5,"simulated":true,"request_id":"move-20261123-001","event":"object_found","state":"BUSY","phase":"VERIFYING_SOURCE","object_id":"P01","location":"A","evidence":{"method":"simulated_camera","confidence":1.0,"frame_id":"workbench","position_m":[-0.33,0.38,0.04]},"terminal":false}
 ```
 
 boot_id 在每次程序啟動改變；seq 在該 boot 遞增；timestamp 為發布時間；simulated 區分模擬。confidence=1 是模擬真值，不是實際模型準確率。實機可保留 evidence 的位置／信心欄位，method 應標明真實感測來源；不得用模擬證據當實機驗證。
@@ -199,7 +201,7 @@ task_completed 的 phase 保留最後執行階段，下一個 state 心跳會顯
 ### 5.2 錯誤分流
 
 ```json
-{"schema_version":"1.0","boot_id":"boot-uuid","seq":5,"timestamp":1795392002.0,"simulated":true,"request_id":"move-20261123-001","event":"task_completed","state":"FAULT","phase":"VERIFYING_SOURCE","outcome":"FAILED","command":"handover","object_id":"P01","object_location":"A1","held_object":null,"error":{"code":"OBJECT_NOT_FOUND","message":"Object not observed at requested source"},"physical_completion":false,"terminal":true}
+{"schema_version":"1.0","boot_id":"boot-uuid","seq":5,"timestamp":1795392002.0,"simulated":true,"request_id":"move-20261123-001","event":"task_completed","state":"FAULT","phase":"VERIFYING_SOURCE","outcome":"FAILED","command":"handover","object_id":"P01","object_location":"A","held_object":null,"error":{"code":"OBJECT_NOT_FOUND","message":"Object not observed at requested source"},"physical_completion":false,"terminal":true}
 ```
 
 | code | 意義／建議處理 |
@@ -213,7 +215,7 @@ task_completed 的 phase 保留最後執行階段，下一個 state 心跳會顯
 | TIMEOUT | 整筆動作超過 timeout_sec，保留實際停下時的持物／位置 |
 | EMERGENCY_STOP／CANCELED | 分別是 STOPPED／CANCELED 終態原因 |
 
-拒絕而未接受的錯誤：INVALID_JSON、INVALID_REQUEST、UNSUPPORTED_VERSION、INVALID_COMMAND、STALE_REQUEST、ID_CONFLICT、BUSY、STOP_LATCHED、FAULT_LATCHED、UNKNOWN_LOCATION、TARGET_OCCUPIED、GRIPPER_OCCUPIED、NOT_HOLDING_OBJECT、INVALID_STATE、NOT_ACTIVE。舊協定轉接格式錯誤另有 INVALID_LEGACY_COMMAND。
+拒絕而未接受的錯誤：INVALID_JSON、INVALID_REQUEST、UNSUPPORTED_VERSION、INVALID_COMMAND、STALE_REQUEST、ID_CONFLICT、BUSY、STOP_LATCHED、FAULT_LATCHED、UNKNOWN_LOCATION、GRIPPER_OCCUPIED、NOT_HOLDING_OBJECT、INVALID_STATE、NOT_ACTIVE。舊協定轉接格式錯誤另有 INVALID_LEGACY_COMMAND。
 
 只看 outcome 不足以決定恢復方式；必須同時看 held_object、object_location、phase 與 error。停止／失敗後沒有自動重試；先確認狀態、解除鎖定，持物時以新 place 處理。真實位姿或持物不確定時應進人工復原，不把模擬器已知的真值當作實機必然已知。
 
@@ -224,16 +226,20 @@ task_completed 的 phase 保留最後執行階段，下一個 state 心跳會顯
   "schema_version":"1.0","boot_id":"boot-uuid","timestamp":1795392006.0,
   "simulated":true,"state":"BUSY","phase":"LIFTING","seq":9,
   "active_request_id":"move-20261123-001","command":"handover",
-  "held_object":"P01","gripper":"CLOSED","tcp_position_m":[-0.42,0.22,0.20],
+  "held_object":"P01","gripper":"CLOSED","tcp_position_m":[-0.33,0.38,0.20],
   "frame_id":"workbench","error":null,"last_request":null,"progress":0.455,
-  "objects":{"P01":"GRIPPER","E01":"A2","R01":"B1"},
-  "locations":{"A1":[-0.42,0.22,0.04],"A2":[-0.22,0.42,0.04],"B1":[0.22,0.42,0.04],"B2":[0.42,0.22,0.04],"工作檯桌面":[-0.28,-0.28,0.04],"交付區":[0.28,-0.28,0.04]},
+  "objects":{"P01":"GRIPPER","E01":"A","R01":"B","CAL01":"C"},
+  "locations":{
+    "A":[-0.33,0.38,0.04],"B":[0,0.38,0.04],"C":[0.33,0.38,0.04],
+    "工作檯桌面":[0,-0.21,0.04],"左交付區":[-0.55,-0.12,0.04],
+    "前交付區":[0,-0.51,0.04],"右交付區":[0.55,-0.12,0.04]
+  },
   "config":{"vision_sec":1.5,"motion_sec":1.8,"gripper_sec":0.7,"fault":"none"},
   "world_source":"demo"
 }
 ```
 
-tcp_position_m 為 [x,y,z] 米，workbench 的 z 向上，原點在機座桌面；不包含可拿去實機用的工具姿態或關節角。模擬快照另含 active_request（完整原始動作 JSON，閒置時 null），供視窗顯示與辨識掃描定位。IDLE 時 active_request_id/command/progress=null，last_request 為最近終態摘要 {request_id,outcome,error}。objects、locations、config、world_source 是模擬器診斷欄位；真實端可以不提供，主控核心不能依賴它們當影像資料庫。
+tcp_position_m 為 [x,y,z] 米，workbench 的原點在機座桌面，+X 向右、+Y 向後、+Z 向上。從工作檯正前方看，A／B／C 依序在手臂後方，中央工作檯在手臂前方，三個交付區分別在左側、最前方與右側；不包含可拿去實機用的工具姿態或關節角。模擬快照另含 active_request（完整原始動作 JSON，閒置時 null），供視窗顯示與辨識掃描定位。IDLE 時 active_request_id/command/progress=null，last_request 為最近終態摘要 {request_id,outcome,error}。objects、locations、config、world_source 是模擬器診斷欄位；真實端可以不提供，主控核心不能依賴它們當影像資料庫。
 
 目前 Chat 與 state 以 **3 秒**未收到心跳判斷離線；Chat 停止派新任務，state 將活動任務標記 uncertain。不能因此推論手臂已停。boot_id 改變時視為執行器重啟，重新確認物品與夾爪；不要直接重送未確認完成的舊搬運。
 
@@ -259,6 +265,8 @@ tcp_position_m 為 [x,y,z] 米，workbench 的 z 向上，原點在機座桌面�
 ### 8.1 資料庫完成回執（連續對話使用）
 
 `/project_a/workbench/arm_result` 由 **state** 發布、Chat 訂閱，型別 std_msgs/msg/String，reliable／volatile／depth 100。它與手臂的 event 不同：此回執代表對應的資料庫交易已完成。必須以 boot_id＋request_id 關聯，不能只看最近一筆訊息。
+
+發送端從 Inventory 取得 `source_location` 與 `target_location` 後，可依 [交付傳輸範例](NODE_API_CONTRACTS.md#交付傳輸範例) 串接 v1。驗收交付成功須收到 `terminal=true`、`execution="completed"`，且 `database_location` 等於請求的 `target_location`。`accepted` 事件只代表手臂接件；`running` 回執表示資料庫已處理到中間階段。早期 `running` 回執可能省略 `outcome`、`milestone` 及 `physical_completion`。
 
 ```json
 {"schema_version":"1.0","boot_id":"boot-uuid","request_id":"move-20261123-001","simulated":true,"execution":"completed","outcome":"SUCCEEDED","error":null,"database_location":"工作檯桌面","terminal":true,"milestone":"task_completed","physical_completion":false}
@@ -298,8 +306,8 @@ ros2 run project_a_llm arm_sim --ros-args -p port:=8768
 
 操作順序：
 
-1. 按「重設示範物品」回到 P01=A1、E01=A2、R01=B1；或「載入工作台快照」明確複製目前登記位置到虛擬世界。
-2. 選物品 P01、來源 A1、目的地工作檯桌面，按「搬移 HANDOVER」。
+1. 按「重設示範物品」回到 P01=A、E01=A、R01=B、CAL01=C；或「載入工作台快照」複製目前登記位置到虛擬世界。
+2. 選物品 P01、來源 A、目的地前交付區，按「搬移 HANDOVER」。
 3. 觀察辨識等待、手臂接近、夾爪閉合、物品隨夾爪移動、釋放／影像確認與退開；事件區依序顯示里程碑。
 4. 拆開測試：pick 後等待成功，再 place；空夾爪時測 home。
 5. 調辨識／移動／夾爪延遲（0.1–10 秒）並套用，再測下一筆動作。
@@ -353,7 +361,7 @@ while not pub.get_subscription_count():
     rclpy.spin_once(node, timeout_sec=0.1)
 request = dict(schema_version="1.0", request_id=str(uuid.uuid4()),
     sent_at=time.time(), command="handover", timeout_sec=60,
-    object_id="P01", source_location="A1", target_location="工作檯桌面")
+    object_id="P01", source_location="A", target_location="工作檯桌面")
 pub.publish(String(data=json.dumps(request, ensure_ascii=False)))
 # 保持節點運行並從另一終端觀察 event，實際應用應以 request_id 訂閱關聯回覆。
 try:
@@ -392,4 +400,4 @@ Live smoke 使用 domain 94、埠 18965/18967/18968、SQLite 臨時副本與臨�
 
 Ubuntu-D colcon 建置成功；14 項手臂單元測試通過，另完成既有對話／動作／身分測試。真實 ROS/HTTP smoke 通過：主控台啟停、命令與事件、里程碑、重播及 ID 衝突後恢復重播、急停凍結、解除後放物、舊命令轉接、資料庫內容未改動。聲紋主控台整合測試也通過。
 
-瀏覽器實測主控台啟動、WebGL 模型、正常搬移、OBJECT_NOT_FOUND 鎖定、緊急停止與解除後重新取物；[驗證截圖](../../output/arm_sim/arm_sim_preview.jpg) 顯示取物成功與持物狀態。測試程序已關閉，臨時資料庫副本已清理。JSON 範例、文件連結與 JavaScript 語法檢查通過；未執行實體控制器測試。
+瀏覽器實測主控台啟動、WebGL 模型、正常搬移、OBJECT_NOT_FOUND 鎖定、緊急停止與解除後重新取物。測試程序已關閉，臨時資料庫副本已清理。JSON 範例、文件連結與 JavaScript 語法檢查通過。現行三區配置另見 [3D 模擬畫面](WORKBENCH_LAYOUT.png)。實體控制器仍待驗收。

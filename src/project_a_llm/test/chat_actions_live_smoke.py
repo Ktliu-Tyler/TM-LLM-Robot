@@ -83,13 +83,13 @@ def main():
                     turn("幫我拿我的橡皮擦。", ("pick", "place"))
                     assert position("E01")[0]=="工作檯桌面"
                     turn("清理桌面。", "tidy")
-                    assert position("P01")[0]=="A1" and position("E01")[0]=="A2"
-                    turn("把我的筆的預設位置改為 B2。", "set_home")
-                    assert position("P01")[1]=="B2"
-                    turn("把我的筆放到交付區。", "place")
-                    assert position("P01")[0]=="交付區"
-                    turn("把我的筆歸位。", "restore")
-                    assert position("P01")[0]=="B2"
+                    assert position("P01")[0]=="A" and position("E01")[0]=="A"
+                    turn("把尺的預設位置改為 B。", "set_home")
+                    assert position("R01")[1]=="B"
+                    turn("把尺放到左交付區。", "place")
+                    assert position("R01")[0]=="左交付區"
+                    turn("把尺歸位。", "restore")
+                    assert position("R01")[0]=="B"
                     turn("將我的筆的位置登記為工作檯桌面，這是更新資料紀錄，不是搬運。", "move")
                     assert position("P01")[0]=="工作檯桌面"
                     assert not commands, "simulation sent physical command"
@@ -100,7 +100,7 @@ def main():
                     assert len(commands)==1, commands
                     assert commands[0]["api"]=="place_object"
                     assert commands[0]["args"]["object_id"]=="P01"
-                    assert position("P01")[0]=="A1", "dispatch prematurely updated DB"
+                    assert position("P01")[0]=="A", "dispatch prematurely updated DB"
                 print("PASS actions", "simulation" if simulation else "dispatch contract", flush=True)
             finally:
                 for proc in processes:

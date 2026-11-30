@@ -1,5 +1,6 @@
 string action
 string item
+# Storage locations are A/B/C. 交付區 groups delivery locations for queries only.
 string location
 string person
 string text

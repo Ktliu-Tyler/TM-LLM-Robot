@@ -24,7 +24,7 @@ def request(clock, command="handover", rid="job-1", **fields):
     if command in ("pick", "place", "handover"):
         data["object_id"] = "P01"
     if command in ("pick", "handover"):
-        data["source_location"] = "A1"
+        data["source_location"] = "A"
     if command in ("place", "handover"):
         data["target_location"] = "工作檯桌面"
     data.update(fields)
@@ -68,12 +68,12 @@ def test_pick_then_place_and_home(sim):
 
 
 @pytest.mark.parametrize("fault,code,location", [
-    ("object_not_found", "OBJECT_NOT_FOUND", "A1"),
-    ("camera_timeout", "CAMERA_TIMEOUT", "A1"),
-    ("grasp_failed", "GRASP_FAILED", "A1"),
+    ("object_not_found", "OBJECT_NOT_FOUND", "A"),
+    ("camera_timeout", "CAMERA_TIMEOUT", "A"),
+    ("grasp_failed", "GRASP_FAILED", "A"),
     ("place_verification_failed", "PLACE_VERIFICATION_FAILED", "工作檯桌面"),
-    ("singularity", "SINGULARITY", "A1"),
-    ("control_deviation", "CONTROL_DEVIATION", "A1")])
+    ("singularity", "SINGULARITY", "A"),
+    ("control_deviation", "CONTROL_DEVIATION", "A")])
 def test_faults_report_truth_and_latch(sim, fault, code, location):
     engine, clock = sim
     engine.configure(dict(fault=fault))
@@ -134,7 +134,7 @@ def test_busy_cancel_target_timeout_and_wrong_source(sim):
     advance(engine, clock)
     assert engine.error["code"] == "TIMEOUT"
     engine.submit(request(clock, "reset_fault", "reset"), True)
-    engine.submit(request(clock, rid="wrong-source", source_location="B2"))
+    engine.submit(request(clock, rid="wrong-source", source_location="B"))
     advance(engine, clock)
     assert engine.error["code"] == "OBJECT_NOT_FOUND"
 
@@ -153,10 +153,12 @@ def test_validation_and_world_reset_rules(sim):
         engine.reset_world()
 
 
-def test_target_occupied_and_place_without_pick(sim):
+def test_can_place_in_occupied_zone_and_requires_grasp(sim):
     engine, clock = sim
-    assert engine.submit(request(clock, target_location="B1"))["error"]["code"] == "TARGET_OCCUPIED"
     assert engine.submit(request(clock, "place", "place"))["error"]["code"] == "NOT_HOLDING_OBJECT"
+    assert engine.submit(request(clock, target_location="B"))["event"] == "accepted"
+    advance(engine, clock)
+    assert engine.objects["P01"] == engine.objects["R01"] == "B"
 
 
 def test_bad_payloads_do_not_destroy_original_job(sim):

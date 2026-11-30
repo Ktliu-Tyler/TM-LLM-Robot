@@ -1,6 +1,6 @@
 # 語音／LLM、3D 手臂與資料庫連動
 
-更新：2026-11-23。這是目前模擬實作；沿用 [ARM_API_V1.md](ARM_API_V1.md)，不控制實體手臂。
+更新於 2026-11-30。這是目前模擬實作；沿用 [ARM_API_V1.md](ARM_API_V1.md)，不控制實體手臂。
 
 ## 啟動與操作
 
@@ -62,16 +62,18 @@ sequenceDiagram
 
 ## JSON 與對接
 
+跨組接入時可沿用 [交付傳輸範例](NODE_API_CONTRACTS.md#交付傳輸範例)，其中以同一筆 `request_id` 串起 Inventory 規劃、手臂命令及資料庫終態。
+
 原 Inventory.srv 型別不變。3D 連動模式的動作規劃結果新增：
 
 ```json
-{"tasks":[{"object_id":"P01","source_location":"A1","target_location":"工作檯桌面"}],"arm_backend":"v1_sim"}
+{"tasks":[{"object_id":"P01","source_location":"A","target_location":"左交付區"}],"arm_backend":"v1_sim"}
 ```
 
 Chat 發到 `/project_a/arm/v1/command`（std_msgs/String JSON）：
 
 ```json
-{"schema_version":"1.0","request_id":"example-001","command":"handover","sent_at":1795392000.0,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A1","target_location":"工作檯桌面"}
+{"schema_version":"1.0","request_id":"example-001","command":"handover","sent_at":1795392000.0,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A","target_location":"左交付區"}
 ```
 
 sent_at 必須換成實際 Unix 秒；request_id 為每個意圖的新 ID。accepted 事件新增 `request`，內容是通過驗證的完整命令。直接從 3D HTTP 頁操作也發布這個事件，因此在連動模式下同樣會更新 DB。
@@ -79,7 +81,7 @@ sent_at 必須換成實際 Unix 秒；request_id 為每個意圖的新 ID。acce
 新增 `/project_a/workbench/arm_result`：state 發布，Chat 訂閱；std_msgs/String，Reliable、Volatile、depth=100。每個可追蹤事件提交 DB 交易後發布；不是手臂直接發布。
 
 ```json
-{"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"example-001","simulated":true,"execution":"completed","outcome":"SUCCEEDED","error":null,"database_location":"工作檯桌面","terminal":true,"milestone":"task_completed","physical_completion":false}
+{"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"example-001","simulated":true,"execution":"completed","outcome":"SUCCEEDED","error":null,"database_location":"左交付區","terminal":true,"milestone":"task_completed","physical_completion":false}
 ```
 
 execution 為 running／completed／failed／tracking_error／uncertain；outcome、milestone 在 accepted 或離線回執可能不存在。error 可以是手臂 `{code,message}` 物件、追蹤錯誤字串或 null。accepted 的回執為 running，terminal=false。Chat 只把 completed 終態當作成功。
@@ -108,8 +110,28 @@ PROJECT_A_TEST_ARM=1 python3 src/project_a_llm/test/jarvis_live_smoke.py
 
 文字整合測試使用 domain 95、19065/19067/19068，語音測試 domain 87、18767/18769，全部用資料庫副本。語音測試以 Windows TTS 合成測試音訊送入私有 PulseAudio 裝置，經真實 KWS／ASR／LLM／ROS／最終 TTS，不錄製現場麥克風。
 
-### 本次實際結果
+### 早期 3D 連動與語音驗收
 
 Ubuntu-D colcon 建置成功；手臂、追蹤、模型工具及語音單元測試共 60 項通過。真實 Qwen／ROS 測試通過單件拿取、兩件逐次清桌、找不到物品不更新目的地；語音測試通過喚醒、ASR、延遲搬運、DB 確認、最終 TTS、打斷播報、追問與回待機。額外以 `PROJECT_A_TEST_ARM_TRACKING=1 python3 src/project_a_llm/test/arm_sim_live_smoke.py` 驗證急停持物、恢復放置、重播與 DB 一致性。新版 chat_demo 已在另一個隔離 domain 驗證自動啟動三個節點及主控台模式。
 
 所有寫入測試使用臨時副本；測試程序與虛擬音訊裝置已關閉。未測試現場麥克風、實體攝影機或機械手臂；3D 模型的視覺驗證沿用手臂獨立測試結果，本次主要驗證跨節點閉環。
+
+### 2026-11-30 三人工作台驗收紀錄
+
+| 項目 | 實際結果 |
+| --- | --- |
+| 配置與 SQLite 遷移 | 本機正式庫由 2 人、6 個位置升級為 3 人、10 個位置。原有 3 筆物品與歸位規則已核對，當時 C 區空置。舊版通用交付位置會對應前交付區，已以遷移測試驗證。備份檔為 `data/workbench.before-abc.sqlite3`。 |
+| 建置與功能測試 | Ubuntu-D 的 `workbench_interfaces`、`project_a_llm` 建置成功。功能測試 83 項通過，完整 Flake8／PEP 257 檢查仍回報格式問題。 |
+| ROS 和 SQLite | `arm_sim_live_smoke.py` 通過 normal 派送與 3D 連動測試。連動模式逐一驗證左、前、右交付區的 v1 事件、資料庫寫回與 Inventory 查詢。急停持物、恢復放置及事件重播也通過。 |
+| Jarvis | `arm_chat_live_smoke.py` 使用資料庫副本切換為 `U_C`，由 C1 把測試膠帶 T01 搬到右交付區，取得 `simulated_completed` 與已提交的資料庫位置。含糊的交付要求會請使用者選擇方向。 |
+| 介面 | 瀏覽器核對主控台和 3D 視窗的配置與方向，查驗十個來源／目的地選項及兩個 Jarvis 身分選單。 |
+
+搬運寫入驗收使用臨時資料庫副本。第三位使用者的真人聲紋、實體手臂、現場座標與感測器仍待測試。位置 ID 詳見 [節點 API](NODE_API_CONTRACTS.md#位置與使用者)。
+
+### 三區多物品驗收紀錄
+
+本機資料庫已將舊格位合併成 A、B、C，並更新既有物品的目前位置和歸位區。A 收納筆 P01 和橡皮擦 E01，B 收納尺 R01，C 收納計算機 CAL01。七個現行位置含三個收納區、工作檯桌面與三個交付區。合併前備份為 `data/workbench.before-zone-merge.sqlite3`。
+
+Ubuntu-D 建置成功，84 項功能測試通過。ROS 整合測試用副本確認 Inventory 能在 A 查到兩件物品，也能把筆放回已有橡皮擦的 A 並寫回 SQLite。左、前、右交付區仍可逐一搬運和查詢。瀏覽器確認 3D 的來源與目的地各有七個選項，A 區同時顯示兩件物品。實體手臂與現場驗收仍待進行。
+
+Jarvis 文字整合測試確認清桌會將筆和橡皮擦逐件放回同一個 A 區。切換為 `U_C` 後，「請把我的計算機拿到右交付區」會從 C 派送 CAL01，收到模擬完成與 SQLite 寫回確認。

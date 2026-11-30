@@ -27,9 +27,11 @@ class AudioInput:
         self.error = None
         self.last_telemetry = self.last_hit = 0
         self.hit_count = 0
-        self.source = os.getenv("PROJECT_A_VOICE_SOURCE", "RDPSource")
-        self.proc = subprocess.Popen(["parec", "--raw", "--latency-msec=100", "--format=s16le", "--channels=1",
-            "--rate=16000", "--device", self.source], stdout=subprocess.PIPE)
+        source = os.getenv('PROJECT_A_VOICE_SOURCE', 'RDPSource')
+        self.source = os.getenv('PROJECT_A_VOICE_SOURCE_LABEL', source)
+        command = json.loads(os.getenv('PROJECT_A_VOICE_CAPTURE_COMMAND', 'null')) or [
+            'parec', '--raw', '--latency-msec=100', '--format=s16le', '--channels=1', '--rate=16000', '--device', source]
+        self.proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threading.Thread(target=self.read, daemon=True).start()
 
     def enable_wake(self, enabled):
@@ -42,7 +44,13 @@ class AudioInput:
             while True:
                 raw = self.proc.stdout.read(3200)
                 if len(raw) != 3200:
-                    raise RuntimeError("麥克風串流中斷")
+                    message = ''
+                    try:
+                        self.proc.wait(timeout=1)
+                        message = self.proc.stderr.read(1024).decode('utf-8', errors='replace').strip()
+                    except subprocess.TimeoutExpired:
+                        pass
+                    raise RuntimeError('麥克風串流中斷（' + self.source + '）' + (': ' + message if message else ''))
                 with self.condition:
                     self.seq += 1
                     self.frames.append((self.seq, raw))
@@ -109,8 +117,10 @@ class AudioInput:
                     voiced += int(loud)
                     silence = 0 if loud else silence+1
                     if silence >= 9 or len(chunks) >= 150:
-                        return np.frombuffer(b"".join(chunks), dtype="<i2").astype(np.float32)/32768 if voiced >= 3 else None
-        return None
+                        samples = np.frombuffer(b"".join(chunks), dtype="<i2").astype(np.float32)/32768
+                        # Each frame is 100 ms. Exclude the silence used to end capture.
+                        return (samples, time.time() - silence * 0.1) if voiced >= 3 else (None, None)
+        return None, None
 
     def close(self):
         self.proc.terminate()
@@ -151,9 +161,10 @@ def main():
                 if command.get("op") != "listen":
                     raise ValueError("未知音訊指令")
                 audio = command.get("wav")
+                speech_ended_at = None
                 if not audio:
                     audio_input.enable_wake(False)
-                    samples = audio_input.capture(float(command.get("timeout", 30)))
+                    samples, speech_ended_at = audio_input.capture(float(command.get("timeout", 30)))
                     if samples is None:
                         emit("empty")
                         continue
@@ -164,7 +175,7 @@ def main():
                     text = model.transcribe(audio=audio, language="Chinese")[0].text.strip()
                 text = subprocess.run(["uconv", "-f", "UTF-8", "-t", "UTF-8", "-x",
                     "Simplified-Traditional"], input=text, text=True, capture_output=True, check=True).stdout
-                emit("transcript" if text else "empty", text=text,
+                emit("transcript" if text else "empty", text=text, speech_ended_at=speech_ended_at,
                      duration_ms=round((time.monotonic()-before)*1000))
             except Exception as error:
                 emit("error", error=str(error))

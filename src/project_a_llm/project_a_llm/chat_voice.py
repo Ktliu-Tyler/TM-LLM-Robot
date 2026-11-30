@@ -11,6 +11,8 @@ import tempfile
 import threading
 import time
 
+from project_a_llm.jarvis_microphones import capture_input
+
 ASR_PYTHON = "/home/ktliu/MakeNTU/emotion_robot_controller/voice_stt_remote/windows_desktop_server_bundle/.venv/bin/python"
 SPEAK_SCRIPT = r'''
 $ErrorActionPreference = 'Stop'
@@ -81,7 +83,7 @@ class VoiceLoop:
             self.node.voice_event(self.sid, "wake", keyword=self.wake_name)
         return accepted
 
-    def start(self, sid, think, threshold=None, keyword="Jarvis"):
+    def start(self, sid, think, threshold=None, keyword="Jarvis", microphone=''):
         with self.lock:
             if not isinstance(keyword, str) or not re.fullmatch(r"[A-Za-z]+(?: [A-Za-z]+){0,3}", keyword) or not 3 <= len(keyword) <= 40:
                 raise ValueError("目前使用英文喚醒模型：請輸入 3–40 字元、最多四個英文單字")
@@ -93,12 +95,17 @@ class VoiceLoop:
             python = os.getenv("PROJECT_A_ASR_PYTHON", ASR_PYTHON)
             if not Path(python).is_file():
                 raise ValueError("請設定 PROJECT_A_ASR_PYTHON 為含 qwen_asr 的 Python 路徑")
+            try:
+                source, label, capture_command = capture_input(microphone)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise ValueError('無法開啟所選 Jarvis 麥克風，請重新掃描') from error
             self.sid, self.failure = sid, None
             self.wake_threshold = threshold
             self.wake_name = keyword
             self.stop_event, self.wake_event = threading.Event(), threading.Event()
-            self.status = dict(active=True, phase="loading_asr", text="", error="")
-            self.thread = threading.Thread(target=self.run, args=(python, think), daemon=True)
+            self.status = dict(active=True, phase="loading_asr", text="", error="",
+                               microphone=microphone, microphone_label=label)
+            self.thread = threading.Thread(target=self.run, args=(python, think, source, label, capture_command), daemon=True)
             self.thread.start()
 
     def stop(self, sid):
@@ -196,12 +203,14 @@ class VoiceLoop:
                 self.update("processing")
         return None
 
-    def run(self, python, think):
+    def run(self, python, think, source, label, capture_command):
         try:
             events = queue.Queue()
             self.worker = subprocess.Popen([python, "-u", str(Path(__file__).with_name("chat_audio_worker.py"))],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True,
-                env=dict(os.environ, PROJECT_A_WAKE_THRESHOLD=str(self.wake_threshold), PROJECT_A_WAKE_NAME=self.wake_name))
+                env=dict(os.environ, PROJECT_A_WAKE_THRESHOLD=str(self.wake_threshold), PROJECT_A_WAKE_NAME=self.wake_name,
+                         PROJECT_A_VOICE_SOURCE=source, PROJECT_A_VOICE_SOURCE_LABEL=label,
+                         PROJECT_A_VOICE_CAPTURE_COMMAND=json.dumps(capture_command)))
             def reader():
                 for line in self.worker.stdout:
                     try:
@@ -217,7 +226,8 @@ class VoiceLoop:
                         events.put(event)
                     else:
                         events.put(event)
-                self.failure = "語音辨識程序已結束，請檢查終端日誌"
+                if not self.failure:
+                    self.failure = "語音辨識程序已結束，請檢查終端日誌"
             threading.Thread(target=reader, daemon=True).start()
             def receive(timeout=180):
                 deadline = time.monotonic()+timeout
@@ -257,7 +267,8 @@ class VoiceLoop:
                         self.update("task_finished", text=text)
                         self.speak("好的，任務結束，已回到待機。", "notice")
                         break
-                    tid = self.node.submit(self.sid, text, think, from_voice=True)
+                    tid = self.node.submit(self.sid, text, think, from_voice=True,
+                                           speech_ended_at=event.get("speech_ended_at"))
                     self.update("processing", text=text)
                     turn = self.wait_for_answer(tid)
                     if turn is None:

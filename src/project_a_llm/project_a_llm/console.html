@@ -2,14 +2,57 @@
 <html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作台控制室</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#edf1ed;color:#183538;font:15px/1.5 "Inter","Microsoft JhengHei",sans-serif}header{background:#103e40;color:white;padding:28px max(5vw,20px);display:flex;align-items:center;justify-content:space-between}h1,h2,h3,p{margin:0}h1{font-size:28px}h2{font-size:19px;margin-bottom:16px}main{max-width:1380px;margin:24px auto;padding:0 3%;display:grid;grid-template-columns:1fr 1.2fr;gap:18px}section{background:#fff;border:1px solid #cfdad5;border-radius:15px;padding:22px;min-width:0}button,select,input,textarea{font:inherit;border:1px solid #bccbc6;border-radius:7px;padding:7px 10px;background:white;color:inherit}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button.primary{background:#126961;color:white;border-color:#126961}.row,.head{display:flex;align-items:center;justify-content:space-between;gap:10px}.row{padding:9px 0;border-top:1px solid #e0e6e1}.row small,small{display:block;color:#57716e}.head{margin-bottom:14px}.head h2{margin:0}.nodes small,.id{font-family:Consolas,monospace}.online{color:#12705a}.zones{display:grid;grid-template-columns:1fr 1fr;gap:10px}.zone{background:#f2f5ee;padding:12px;border-radius:9px}.zone h3{font-size:15px;color:#21675e;margin-bottom:6px}.slot{padding:5px 0}.id{color:#5d716e;font-size:12px}textarea{width:100%;resize:vertical;margin:8px 0}.formrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.formrow input{width:75px}pre{background:#152c30;color:#d9e9dd;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:245px;overflow:auto;border-radius:7px;font:13px/1.5 Consolas,monospace}a{color:#19635f}#feedback{color:#873b16;font-weight:600}#feedback:not(:empty){padding:10px 5%}#last{font-size:12px}.wide{grid-column:1/-1}@media(max-width:850px){main{grid-template-columns:1fr}.wide{grid-column:auto}header{padding:18px}section{padding:15px}}
+*{box-sizing:border-box}body{margin:0;background:#edf1ed;color:#183538;font:15px/1.5 "Inter","Microsoft JhengHei",sans-serif}header{background:#103e40;color:white;padding:28px max(5vw,20px);display:flex;align-items:center;justify-content:space-between}h1,h2,h3,p{margin:0}h1{font-size:28px}h2{font-size:19px;margin-bottom:16px}main{max-width:1380px;margin:24px auto;padding:0 3%;display:grid;grid-template-columns:1fr 1.2fr;gap:18px}section{background:#fff;border:1px solid #cfdad5;border-radius:15px;padding:22px;min-width:0}button,select,input,textarea{font:inherit;border:1px solid #bccbc6;border-radius:7px;padding:7px 10px;background:white;color:inherit}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button.primary{background:#126961;color:white;border-color:#126961}.row,.head{display:flex;align-items:center;justify-content:space-between;gap:10px}.row{padding:9px 0;border-top:1px solid #e0e6e1}.row small,small{display:block;color:#57716e}.head{margin-bottom:14px}.head h2{margin:0}.nodes small,.id{font-family:Consolas,monospace}.online{color:#12705a}.zones{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:"a b c" "left desk right" ". front .";gap:10px}.zone{overflow-wrap:anywhere}.zone{background:#f2f5ee;padding:12px;border-radius:9px}.zone h3{font-size:15px;color:#21675e;margin-bottom:6px}.slot{padding:5px 0}.id{color:#5d716e;font-size:12px}textarea{width:100%;resize:vertical;margin:8px 0}.formrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.formrow input{width:75px}pre{background:#152c30;color:#d9e9dd;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere;max-height:245px;overflow:auto;border-radius:7px;font:13px/1.5 Consolas,monospace}a{color:#19635f}#feedback{color:#873b16;font-weight:600}#feedback:not(:empty){padding:10px 5%}#last{font-size:12px}.wide{grid-column:1/-1}@media(max-width:850px){main{grid-template-columns:1fr}.wide{grid-column:auto}header{padding:18px}section{padding:15px}}
+#liveSpeakerForm{margin:16px 0}#liveSpeakerForm h3{font-size:16px;margin:12px 0 6px}.live-fields input{width:92px}#liveMappings{margin:10px 0}.node-category h3{font-size:15px;padding:9px 0;color:#21675e}
+.speaker-scores{margin:14px 0}.speaker-scores h3{margin-bottom:4px}.speaker-scores table{width:100%;border-collapse:collapse;margin-top:8px}.speaker-scores td,.speaker-scores th{padding:6px 8px;text-align:left;border-bottom:1px solid #e0e6e1}.speaker-scores td:nth-child(2){font-variant-numeric:tabular-nums}
 </style>
 <header><h1>工作台控制室</h1><span id="connection">連線中</span></header>
 <div id="feedback" role="status"></div><main>
 <section class="wide"><div class="head"><h2>3D 手臂模擬與 API 測試</h2><div class="formrow"><button id="armReload">重新載入模擬視窗</button><a id="armOpen" target="_blank">另開 3D 視窗</a></div></div><label><input id="armLegacy" type="checkbox"> 接收舊版 Agent 的搬運命令（下次啟動生效，僅限隔離測試環境）</label><p id="armOffline">從節點管理啟動「3D 手臂模擬」。模擬器不控制實體手臂，也不寫資料庫。</p><iframe id="armFrame" title="3D 手臂模擬與 API 測試" style="display:none;width:100%;height:1080px;border:0;border-radius:10px"></iframe></section>
 <section><div class="head"><h2>節點管理</h2><select id="mode" aria-label="狀態節點啟動模式"><option value="arm_simulation">3D 手臂連動</option><option value="simulation">即時資料模擬（無手臂）</option><option value="normal">一般派送</option></select></div><div id="nodes" class="nodes"></div></section>
 <section><div class="head"><h2>工作台分布</h2><small id="last"></small></div><div class="zones" id="zones"></div><small id="users"></small></section>
-<section class="wide"><h2>模擬聲紋與方向</h2><div class="formrow"><label>Jarvis 身分來源 <select id="identityMode"><option value="manual">手動選人</option><option value="speaker">聲紋 Topic</option></select></label><small id="identityModeStatus"></small></div><p>切換身分來源前請停止 Jarvis，再選擇來源並重新啟動；重啟會清除對話記憶。</p><div class="formrow"><label>模擬使用者 <input id="speakerActor" maxlength="64" placeholder="U_A"></label><label>位置標籤 <input id="speakerLocation" maxlength="128" placeholder="front"></label><label>方位角 <input id="speakerAngle" type="number" min="-180" max="180" step="any" value="0"></label><button class="primary" id="speakerApply">套用模擬設定</button></div><small>先套用設定，再於節點管理啟動「模擬聲紋與方向」。運行中可直接套用切換使用者。空白 ID 表示未知；前方 0°、左正右負。此功能不錄音或辨識真實聲紋。</small><pre id="speakerObservation" aria-live="polite">等待聲紋觀測</pre></section>
+<section class="wide">
+<h2>聲紋辨識</h2>
+<div class="formrow">
+  <label>Jarvis 身分來源 <select id="identityMode">
+    <option value="manual">手動選人</option><option value="voice_detect">即時聲紋辨識</option>
+    <option value="mock">模擬聲紋</option><option value="auto">聲紋 Topic（相容）</option>
+  </select></label>
+  <button id="applyIdentitySource" class="primary">套用身分來源</button>
+  <small id="identityModeStatus" role="status"></small>
+</div>
+<form id="liveSpeakerForm">
+  <h3>即時辨識設定</h3>
+  <div class="formrow live-fields">
+    <label>WASAPI 麥克風 <select id="liveDevice"><option value="">請選擇裝置</option></select></label>
+    <button type="button" id="scanVoiceDevices">掃描輸入裝置</button>
+    <label>相似度門檻 <input id="liveThreshold" type="number" min="-1" max="1" step="any" required></label>
+    <label>最低分差 <input id="liveMargin" type="number" min="0" max="2" step="any" required></label>
+    <label>音窗（秒） <input id="liveWindow" type="number" min="1" max="10" step="any" required></label>
+    <label>更新間隔（秒） <input id="liveInterval" type="number" min="0.1" max="3" step="any" required></label>
+    <label>取樣率（Hz） <input id="liveRate" type="number" min="16000" max="192000" step="1" required></label>
+  </div>
+  <h3>聲紋 profile 對應工作台使用者</h3>
+  <p id="liveProfileStatus"></p>
+  <div id="liveMappings" class="formrow"></div>
+  <div class="formrow"><button type="submit" id="saveVoiceSettings">儲存並套用設定</button><button type="button" id="reloadVoiceSettings">重新讀取設定</button></div>
+  <small>套用參數時會重啟運行中的聲紋節點。即時聲紋使用獨佔收音，請為 Jarvis 選另一個輸入裝置。</small>
+  <p id="liveFeedback" role="status"></p>
+</form>
+<details><summary>模擬聲紋設定</summary>
+  <div class="formrow"><label>模擬使用者 <input id="speakerActor" maxlength="64" placeholder="U_A"></label><label>位置標籤 <input id="speakerLocation" maxlength="128" placeholder="front"></label><label>方位角 <input id="speakerAngle" type="number" min="-180" max="180" step="any" value="0"></label><button id="speakerApply">套用模擬設定</button></div>
+</details>
+<div class="speaker-scores">
+  <h3>即時辨識分數</h3>
+  <p id="liveScoreStatus" role="status">等待聲紋觀測</p>
+  <small id="liveScoreMetrics"></small>
+  <table id="liveScoreTable" hidden>
+    <thead><tr><th scope="col">聲紋 Profile</th><th scope="col">相似度</th><th scope="col">相似度門檻</th></tr></thead>
+    <tbody id="liveScoreRows"></tbody>
+  </table>
+</div>
+<details><summary>原始聲紋訊息</summary><pre id="speakerObservation">等待聲紋觀測</pre></details>
+</section>
 <section class="wide"><div class="head"><h2>Jarvis 語音對話與工具監控</h2><div class="formrow"><button id="jarvisReload">重新載入對話頁</button><a id="jarvisOpen" target="_blank">另開監控頁</a></div></div><p id="jarvisOffline">從節點管理啟動 Jarvis；與舊版 Agent 自動互斥切換。</p><iframe id="jarvisFrame" title="Jarvis 對話與 API 監控" style="display:none;width:100%;height:900px;border:0;border-radius:10px"></iframe></section><section><h2>舊版麥克風單次測試</h2><div class="formrow"><label>使用者 <input id="micActor" value="U_A"></label><button class="primary" id="record" disabled>錄音 5 秒</button></div><p id="micStatus" role="status"></p><pre id="transcript" aria-live="polite">等待辨識文字</pre></section>
 <section><h2>模擬語音</h2><div class="formrow"><label>使用者 <input id="actor" value="U_A"></label><label>方位 <select id="zone"><option>UNKNOWN</option><option>LEFT</option><option>RIGHT</option><option>FRONT</option><option>BACK</option></select></label></div>
 <textarea id="message" rows="2" aria-label="發話文字">我的橡皮擦在哪裡</textarea><div class="formrow"><button class="primary" id="send">送出發話</button><select id="example" aria-label="載入範例"><option value="">選擇測試語句</option><option>查看整個資料庫的狀態</option><option>我想要把橡皮擦拿去桌面</option><option>清理桌面</option></select></div><small id="sent"></small><pre id="result">等待回覆</pre></section>
@@ -17,6 +60,7 @@
 <script>
 const $=id=>document.getElementById(id);
 const names={state:"資料庫狀態",chat:"Jarvis 對話 Agent（新版／含搬運）",agent:"語言模型 Agent（舊版／含搬運）",monitor:"桌面監看",mock_speech:"模擬語音",microphone:"麥克風（Qwen3-ASR）",speaker:"語音輸出（Windows）"};
+names.voice_detect="真實聲紋辨識（組員節點）";
 names.mock_speaker="模擬聲紋與方向";
 names.arm_sim="3D 手臂模擬";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
@@ -25,12 +69,59 @@ async function api(path,data){
  const res=await fetch(path,data?{method:"POST",headers:{"Content-Type":"application/json","X-Workbench":"1"},body:JSON.stringify(data)}:{cache:"no-store"});
  const out=await res.json();if(!res.ok)throw Error(out.error);return out;
 }
-for(const [key,title] of Object.entries(names)){
+const groups={
+  "正式節點":["state","chat","voice_detect","agent","microphone","speaker"],
+  "模擬節點":["arm_sim","mock_speaker","mock_speech"],
+  "監控節點":["monitor"]
+};
+for(const [category,keys] of Object.entries(groups)){
+ const group=el("div","","node-category");group.append(el("h3",category));$("nodes").append(group);
+ for(const key of keys){
+ const title=names[key];
  const row=el("div","","row"), left=el("div",""), info=el("small","");
- left.append(el("strong",title),info);const button=el("button","");row.append(left,button);$("nodes").append(row);
+ left.append(el("strong",title),info);const button=el("button","");row.append(left,button);group.append(row);
  row.id="node-"+key;
- button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value,use_speaker_identity:$("identityMode").value==="speaker",accept_legacy:$("armLegacy").checked});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
+ button.onclick=async()=>{button.disabled=true;try{await api("/api/control",{node:key,action:button.dataset.action,mode:$("mode").value,accept_legacy:$("armLegacy").checked});$("feedback").textContent="";}catch(e){$("feedback").textContent=e.message}finally{await refresh()}};
  $("lognode").add(new Option(title,key));
+ }
+}
+function drawSpeakerScores(observation,last){
+ const live=observation.source==="voice_detect"&&Object.keys(observation.scores||{}).length>0;
+ const result=live?observation:last;
+ const status=observation.source==="voice_detect"?observation.status:"unavailable";
+ const shortAudio=observation.reason?.includes("seconds of detected speech");
+ const detected=Number.isFinite(observation.detected_speech_seconds)?"（已偵測 "+observation.detected_speech_seconds.toFixed(2)+" 秒）":"";
+ const states={
+  recognized:"本次辨識為 "+(observation.user_id||""),
+  unknown:"本次未達辨識條件",
+  pending:"正在累積有效語音"+detected+"，尚未計分",
+  insufficient_speech:"未偵測到足夠的有效語音"+detected+"，沒有分數",
+  held:"這段發話已結束"+(observation.previous_profile_id?" · 上一位 "+observation.previous_profile_id:""),
+  unusable_audio:shortAudio?"本次有效語音不足，沒有分數":"這段音訊無法計分",
+  error:observation.reason||"聲紋辨識發生錯誤",
+  disabled:"真實聲紋辨識已停用",
+  unavailable:"等待真實聲紋觀測"
+ };
+ $("liveScoreStatus").textContent=states[status]||"等待分數";
+ const fmt=value=>Number.isFinite(value)?value.toFixed(3):"—";
+ const scores=result?.scores||{};
+ const metrics=[];
+ if(result){
+  metrics.push((live?"即時":"上一筆有效分數")+(result.timestamp?" · "+new Date(result.timestamp*1000).toLocaleTimeString():""));
+  metrics.push("最高分 "+fmt(result.score),"門檻 "+fmt(result.threshold),"前兩名分差 "+fmt(result.score_gap));
+ }
+ $("liveScoreMetrics").textContent=metrics.join(" · ");
+ const profiles=[...new Set([...Object.keys(scores),...(liveConfig?.profile_ids||[])])];
+ profiles.sort((a,b)=>(scores[b]??-Infinity)-(scores[a]??-Infinity)||a.localeCompare(b));
+ const rows=profiles.map(profile=>{
+  const score=scores[profile];
+  const row=el("tr","");
+  row.append(el("td",profile),el("td",fmt(score)),el("td",
+   Number.isFinite(score)&&Number.isFinite(result?.threshold)?(score>=result.threshold?"已達":"低於"):"—"));
+  return row;
+ });
+ $("liveScoreRows").replaceChildren(...rows);
+ $("liveScoreTable").hidden=!rows.length;
 }
 function draw(s){
  const armOnline=s.nodes.arm_sim.online,armUrl="http://"+location.hostname+":"+s.arm_port+"/";
@@ -38,13 +129,24 @@ function draw(s){
  $("armLegacy").disabled=s.nodes.arm_sim.managed||armOnline;
  if(s.nodes.arm_sim.managed)$("armLegacy").checked=s.nodes.arm_sim.mode==="legacy";
  if(!armOnline)$("armFrame").removeAttribute("src");else if($("armFrame").getAttribute("src")!==armUrl)$("armFrame").src=armUrl;
- const chatRunning=s.nodes.chat.managed||s.nodes.chat.online;
- $("identityMode").disabled=chatRunning;
- if(s.nodes.chat.managed)$("identityMode").value=s.nodes.chat.mode==="speaker"?"speaker":"manual";
- $("identityModeStatus").textContent=chatRunning?(s.nodes.chat.managed?"目前使用："+($("identityMode").value==="speaker"?"聲紋 Topic":"手動選人"):"外部啟動，請由原終端確認身分模式"):"此選擇於下次啟動 Jarvis 生效";
+ const source=s.speaker.source||"manual";
+ if(!draw.initialized)$("identityMode").value=source;
+ const sourceNames={manual:"手動選人",voice_detect:"即時聲紋辨識",mock:"模擬聲紋",auto:"聲紋 Topic（相容）"};
+ $("identityModeStatus").textContent=(s.nodes.chat.online?"Jarvis 目前使用 ":"下次啟動使用 ")+sourceNames[source];
+ const users=s.snapshot?.users||[];
+ const userKey=JSON.stringify(users);
+ if(userKey!==draw.userKey){
+  draw.userKey=userKey;
+  if(liveConfig)renderMappings(users);
+ }
  $("speakerApply").disabled=s.nodes.mock_speaker.online&&!s.nodes.mock_speaker.managed;
  const observation=s.speaker.observation;
- $("speakerObservation").textContent=(observation.status==="unavailable"?"尚無有效觀測（未啟動或已超過 3 秒）\n":"目前模擬觀測\n")+JSON.stringify(observation,null,2);
+ drawSpeakerScores(observation,s.speaker.last_scored);
+ const profile=observation.user_id;
+ const mapped=liveConfig?.profile_map?.[profile]||profile;
+ const user=users.find(item=>item.user_id===mapped);
+ const identityLabel=user?profile+" → "+user.user_id:profile?profile+"（未對應）":observation.status;
+ $("speakerObservation").textContent=(observation.status==="unavailable"?"尚無有效觀測（未啟動或已超過 3 秒）\n":observation.source==="voice_detect"?"真實聲紋 · "+identityLabel+" · "+(observation.azimuth_deg==null?"方位未提供":observation.azimuth_deg+"°")+"\n":"目前模擬觀測\n")+JSON.stringify(observation,null,2);
  if(!draw.initialized){$("speakerActor").value=s.speaker.config.user_id;$("speakerLocation").value=s.speaker.config.location;$("speakerAngle").value=s.speaker.config.azimuth_deg;draw.initialized=true;}
  if(!s.nodes.chat.online)$("jarvisFrame").removeAttribute("src");
  const jarvisOnline=s.nodes.chat.online;$("jarvisOffline").style.display=jarvisOnline?"none":"block";$("jarvisFrame").style.display=jarvisOnline?"block":"none";const jarvisUrl="http://"+location.hostname+":"+s.chat_port+"/";$("jarvisOpen").href=jarvisUrl;if(jarvisOnline&&$("jarvisFrame").getAttribute("src")!==jarvisUrl)$("jarvisFrame").src=jarvisUrl;
@@ -61,14 +163,19 @@ function draw(s){
   const slots=[...(snap.locations||[])],known=new Set(slots.map(x=>x.location));
   for(const o of snap.objects)if(!known.has(o.location)){slots.push({location:o.location,zone:"其他位置"});known.add(o.location)}
   const groups=new Map();for(const slot of slots){if(!groups.has(slot.zone))groups.set(slot.zone,[]);groups.get(slot.zone).push(slot)}
-  for(const z of [...new Set(["A","B","工作檯桌面","交付區",...groups.keys()])]){
-   if(!groups.has(z))continue;const card=el("div","","zone");card.append(el("h3",z==="A"||z==="B"?z+" 區":z));
+  const layout=new Map([["A","a"],["B","b"],["C","c"],["左交付區","left"],["工作檯桌面","desk"],["右交付區","right"],["前交付區","front"]]);
+  for(const z of [...new Set([...layout.keys(),...groups.keys()])]){
+   if(!groups.has(z))continue;
+   const card=el("div","","zone"),owner=snap.users.find(u=>u.storage_zone===z);
+   if(layout.has(z))card.style.gridArea=layout.get(z);else card.style.gridColumn="1 / -1";
+   const title=/^[ABC]$/.test(z)?z+" 區":z;
+   card.append(el("h3",owner?title+" · "+owner.name:title));
    for(const slot of groups.get(z)){const items=snap.objects.filter(o=>o.location===slot.location);
     const line=el("div","","slot");if(slot.location!==z)line.append(el("span",slot.location+"  ","id"));
     line.append(el("span",items.map(o=>o.name).join("、")||"空位"));for(const o of items)line.append(el("small",o.object_id+" · "+o.owner+" · 歸位 "+(o.home_location||"未設定")));card.append(line)}
    board.append(card)
   }
-  $("users").textContent=snap.users.map(u=>u.user_id+" "+u.name).join("　");
+  $("users").textContent=snap.users.map(u=>u.user_id+" "+u.name+(u.storage_zone?" · "+u.storage_zone+" 區":"")).join("　");
  }else board.append(el("p","等待資料庫快照"));
  const mic=s.microphone, managed=s.nodes.microphone.managed;
  $("record").disabled=!managed||mic.phase!=="ready";
@@ -85,6 +192,68 @@ $("armReload").onclick=()=>{const frame=$("armFrame");if(frame.getAttribute("src
 $("lognode").onchange=log;$("example").onchange=e=>{if(e.target.value)$("message").value=e.target.value};
 $("send").onclick=async()=>{try{const e=await api("/api/send",{text:$("message").value,user_id:$("actor").value,target_zone:$("zone").value});lastId=e.utterance_id;$("sent").textContent=lastId;$("feedback").textContent="";await refresh()}catch(e){$("feedback").textContent=e.message}};
 $("record").onclick=async()=>{$("record").disabled=true;try{await api("/api/record",{user_id:$("micActor").value});$("micStatus").textContent="請開始說話";$("feedback").textContent=""}catch(e){$("feedback").textContent=e.message}await refresh()};
+
+const liveFields={threshold:"liveThreshold",margin:"liveMargin",window_seconds:"liveWindow",update_seconds:"liveInterval",sample_rate_hz:"liveRate"};
+let liveConfig=null;
+let devices=[];
+function renderMappings(users){
+ const selected=Object.fromEntries([...$("liveMappings").querySelectorAll("select")].map(x=>[x.dataset.profile,x.value]));
+ $("liveMappings").replaceChildren();
+ for(const profile of liveConfig.profile_ids){
+  const select=el("select","");select.dataset.profile=profile;
+  select.add(new Option("未對應",""));
+  for(const user of users)select.add(new Option(user.name+" · "+user.user_id,user.user_id));
+  select.value=selected[profile]??liveConfig.profile_map[profile]??(users.some(u=>u.user_id===profile)?profile:"");
+  const label=el("label",profile+" ");label.append(select);$("liveMappings").append(label);
+ }
+}
+function renderDevices(current){
+ const select=$("liveDevice");select.replaceChildren(new Option("請選擇裝置",""));
+ for(const device of devices)select.add(new Option(device.id+" · "+device.name,String(device.id)));
+ if(current!==null&&current!==""&&!devices.some(d=>String(d.id)===String(current))){
+  select.add(new Option("裝置 "+current,String(current)));
+ }
+ select.value=current??"";
+}
+async function loadVoiceSettings(){
+ const data=await api("/api/voice-detect");
+ liveConfig=data;
+ for(const [key,id] of Object.entries(liveFields))$(id).value=data.settings[key];
+ renderDevices(data.device);
+ $("liveMappings").replaceChildren();
+ renderMappings(data.users);
+ $("liveProfileStatus").textContent=data.profile_error||(data.profile_ids.length+" 筆 profile · "+data.profile_path);
+}
+async function liveAction(action){
+ const buttons=["applyIdentitySource","scanVoiceDevices","reloadVoiceSettings","saveVoiceSettings"].map(id=>$(id));
+ for(const button of buttons)button.disabled=true;
+ try{$("liveFeedback").textContent="";await action();}catch(error){$("liveFeedback").textContent=error.message;}
+ finally{for(const button of buttons)button.disabled=false;}
+}
+$("reloadVoiceSettings").onclick=()=>liveAction(loadVoiceSettings);
+$("scanVoiceDevices").onclick=()=>liveAction(async()=>{
+ devices=(await api("/api/voice-detect/devices")).devices;
+ renderDevices($("liveDevice").value);
+ $("liveFeedback").textContent="找到 "+devices.length+" 個 Windows WASAPI 輸入。";
+});
+$("applyIdentitySource").onclick=()=>liveAction(async()=>{
+ await api("/api/speaker-source",{source:$("identityMode").value});
+ $("liveFeedback").textContent="已套用，從 Jarvis 下一輪開始生效。";
+ await refresh();
+});
+$("liveSpeakerForm").onsubmit=event=>{
+ event.preventDefault();
+ liveAction(async()=>{
+  const settings=Object.fromEntries(Object.entries(liveFields).map(([key,id])=>[key,Number($(id).value)]));
+  const profile_map=Object.fromEntries([...$("liveMappings").querySelectorAll("select")].filter(x=>x.value).map(x=>[x.dataset.profile,x.value]));
+  const device=$("liveDevice").value;
+  await api("/api/voice-detect",{settings,profile_map,device:device===""?null:Number(device),restart:true});
+  await loadVoiceSettings();
+  $("liveFeedback").textContent="已儲存設定。";
+ });
+};
+loadVoiceSettings().catch(error=>{$("liveFeedback").textContent=error.message;});
+
 $("speakerApply").onclick=async()=>{try{const angle=$("speakerAngle").value;if(!angle.trim()||!Number.isFinite(Number(angle)))throw Error("請輸入有效方位角");await api("/api/speaker",{user_id:$("speakerActor").value.trim(),location:$("speakerLocation").value.trim(),azimuth_deg:Number(angle)});$("feedback").textContent="模擬設定已套用；啟動後請核對下方最新觀測。";await refresh()}catch(e){$("feedback").textContent=e.message}};
 refresh();setInterval(refresh,1500);
 </script></html>

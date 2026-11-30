@@ -11,7 +11,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 
-from project_a_llm.inventory import DEFAULT_LOCATIONS
+from project_a_llm.workbench_layout import DELIVERY_LOCATIONS, LOCATION_ROWS, STORAGE_ZONES, WORKTOP
 
 
 PAPER = "#f2f4ee"
@@ -52,7 +52,7 @@ class Monitor(Node):
         window = canvas.create_window(0, 0, window=self.board, anchor="nw")
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
         self.board.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
-        for col in (0, 1):
+        for col in range(3):
             self.board.columnconfigure(col, weight=1, uniform="zone")
         self.received = False
         self.sub = self.create_subscription(String, TOPIC, self.receive, QoSProfile(
@@ -67,12 +67,13 @@ class Monitor(Node):
         try:
             data = json.loads(msg.data)
             users = {u["user_id"]: u["name"] for u in data["users"]}
+            zone_owners = {u.get("storage_zone"): u["name"] for u in data["users"]}
             zone_slots = defaultdict(list)
             known = set()
             locations = data.get("locations")
             if locations is None:
                 locations = [dict(location=loc, zone=zone, capacity=cap)
-                             for loc, zone, cap in DEFAULT_LOCATIONS]
+                             for loc, zone, cap in LOCATION_ROWS]
             for slot in locations:
                 zone_slots[slot["zone"]].append(slot)
                 known.add(slot["location"])
@@ -87,19 +88,27 @@ class Monitor(Node):
             return
         for child in self.board.winfo_children():
             child.destroy()
-        order = ["A", "B", "工作檯桌面", "交付區"]
-        zones = [z for z in order if z in zone_slots] + sorted(zone_slots.keys() - set(order))
-        for index, zone in enumerate(zones):
+        layout = {zone: (0, i, 1) for i, zone in enumerate(STORAGE_ZONES)}
+        left, front, right = DELIVERY_LOCATIONS
+        layout.update({left: (1, 0, 1), WORKTOP: (1, 1, 1), right: (1, 2, 1), front: (2, 1, 1)})
+        for index, zone in enumerate(sorted(zone_slots.keys() - layout.keys()), start=3):
+            layout[zone] = (index, 0, 3)
+        for zone, (grid_row, column, span) in layout.items():
+            if zone not in zone_slots:
+                continue
             panel = tk.Frame(self.board, bg="white", padx=18, pady=14,
                              highlightthickness=1, highlightbackground="#cdd7cb")
-            panel.grid(row=index // 2, column=index % 2, sticky="nsew", padx=6, pady=6)
+            panel.grid(row=grid_row, column=column, columnspan=span, sticky="nsew", padx=6, pady=6)
             slots = zone_slots[zone]
             count = sum(len(contents[s["location"]]) for s in slots)
             cap = [s["capacity"] for s in slots]
             total = f"{count} / {sum(cap)}" if all(isinstance(v, int) for v in cap) else f"{count} 件"
             line = tk.Frame(panel, bg="white")
             line.pack(fill="x", pady=(0, 9))
-            label(line, zone + " 區" if zone in ("A", "B") else zone, 17, INK, True).pack(side="left")
+            title = f"{zone} 區" if zone in STORAGE_ZONES else zone
+            if zone in zone_owners:
+                title += f" · {zone_owners[zone]}"
+            label(line, title, 17, INK, True).pack(side="left")
             label(line, total, 12, MUTED).pack(side="right")
             for slot in slots:
                 loc = slot["location"]

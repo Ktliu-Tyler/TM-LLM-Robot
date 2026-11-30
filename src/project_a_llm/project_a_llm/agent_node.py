@@ -14,6 +14,7 @@ from std_msgs.msg import String
 
 from workbench_interfaces.srv import Inventory
 from project_a_llm.inventory import interpret, ollama_json
+from project_a_llm.workbench_layout import STORAGE_ZONES, TEMPORARY_LOCATIONS
 
 
 def spoken_query(model, question, command, data):
@@ -24,7 +25,7 @@ def spoken_query(model, question, command, data):
     else:
         items = data["objects"]
         scope = data.get("location", "")
-        if scope in ("A", "B"):
+        if scope in STORAGE_ZONES:
             scope = "工具箱" + scope
         if items:
             contents = "，".join(o["name"] + "在" + o["location"] for o in items)
@@ -129,7 +130,7 @@ class WorkbenchAgent(Node):
             for args in data["tasks"]:
                 task_id = str(uuid5(NAMESPACE_URL, f"project_a/{req.action}/{event_id}/{args['object_id']}"))
                 task = dict(utterance_id=event_id, task_id=task_id, user_id=req.user_id,
-                            api="place_object" if req.action in ("pick", "place") and args["target_location"] in ("工作檯桌面", "交付區") else "return_object", args=args)
+                            api="place_object" if req.action in ("pick", "place") and args["target_location"] in TEMPORARY_LOCATIONS else "return_object", args=args)
                 self.arm.publish(String(data=json.dumps(task, ensure_ascii=False)))
             if req.action in ("place", "pick"):
                 message = "已發出放置指令。" if data["tasks"] else "物品已在指定位置。"

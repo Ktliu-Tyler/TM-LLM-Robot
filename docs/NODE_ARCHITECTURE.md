@@ -1,6 +1,8 @@
 # Project A 現行節點完整架構與流程
 
-更新：2026-11-23。依本機工作區原始碼整理，包含未提交變更；不是僅依 GitHub 或舊簡報。對接格式見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。本檔內含總圖、節點職責、時序與部署說明，可單獨交付閱讀；圖使用 Markdown Mermaid。
+更新於 2026-11-30。依本機工作區原始碼整理。對接格式見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。本檔內含 Mermaid 總圖、節點職責、時序與部署說明。
+
+三個可收納多件物品的 A／B／C 區及交付流程驗收見 [三區多物品驗收紀錄](ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。可下載 [現行架構 SVG](JARVIS_ARCHITECTURE.svg) 或 [PNG](JARVIS_ARCHITECTURE.png)。
 
 ## 1. 全系統總圖
 
@@ -13,6 +15,7 @@ flowchart TB
   U[使用者連續語音] --> W[chat_audio_worker 子程序\nJarvis 喚醒＋ASR]
   W --> C[workbench_chat\n會話記憶＋當輪身分＋工具執行]
   I[mock_speaker_identity\n獨立模擬聲紋與方向] -->|speaker/identity，可選| C
+  V[組員 speaker_identity\nWindows worker 比對聲紋] -->|identity 身分、recognition 分數、direction 方位| C
   C <-->|推論與工具選擇| L[Ollama LLM]
   C <-->|Inventory Service\n查詢與搬運規劃| S[workbench_state\n資料驗證＋arm_tracking]
   C --> X[chat_arm\n逐件派送與等待，Chat 內部模組]
@@ -34,7 +37,7 @@ flowchart TB
 
 身分來源可由對話頁「略過聲紋身分檢查（測試）」暫時改為指定手動使用者，透過 Chat `/api/identity` 套用；不停止聲紋發布節點，也不修改其他會話。切換清除模型歷史，下一輪才生效。未指定的手動模式可精確核對口述姓名後綁定，聲紋模式則不以口述姓名覆寫觀測。
 
-同一輪會等待手臂與資料庫回報，多件逐一執行；下一輪可再查詢或搬運。執行中維持單輪互斥，尚不支援用語音插話取消搬運；急停使用 3D 控制頁。聲紋與方向節點仍是模擬資料，未擷取真實聲紋。
+同一輪會等待手臂與資料庫回報，多件逐一執行。執行中維持單輪互斥，急停使用 3D 控制頁。真實聲紋由組員節點提供，預設只發揮身分辨識，方位顯示未提供。設定方式見 [真實聲紋整合](VOICE_DETECT_INTEGRATION.md)。
 
 ### 1.2 全部節點與相容入口
 
@@ -49,12 +52,15 @@ flowchart TB
     MIC[預設麥克風]
     OUT[喇叭或耳機]
     WTTS[Windows 中文 TTS]
+    VDW[voice-detect / Windows 聲紋 worker]
   end
   subgraph WSL[Ubuntu-D / ROS 2 Humble]
     AD[workbench_admin / HTTP 8765]
     MS[workbench_mock_speech]
     MN[workbench_microphone / 單次 ASR]
     ID[mock_speaker_identity / 模擬身分與方向]
+    VD[speaker_identity / 管理 Windows worker]
+    VDT[Topic: speaker/recognition 與 direction]
     IN[Topic: /project_a/agent/input]
     IT[Topic: /project_a/speaker/identity]
     subgraph CHAT[workbench_chat / HTTP 8767]
@@ -94,6 +100,11 @@ flowchart TB
   AD -->|啟停 / 原子參數設定| ID
   IT -->|即時觀測| AD
   ID --> IT --> CC
+  AD -->|啟停| VD
+  VD <-->|啟動與 JSON Lines| VDW
+  VD --> VDT --> CC
+  VD --> IT
+  VDT --> AD
   CV <-->|stdin/stdout JSON Lines| AW
   CV -->|內部 submit / 不繞 agent/input| CC
   CC <-->|HTTP /api/chat 串流| OL
@@ -140,6 +151,7 @@ flowchart TB
 | mock_speech / workbench_mock_speech | test/utterance | 檢查 ID 與文字後原樣轉發 agent/input，不做 ASR |
 | microphone / workbench_microphone | Windows 音訊、Enter 或管理端錄音要求、可選 WAV | Qwen3-ASR-1.7B → ICU 繁體化 → agent/input；與聲紋獨立 |
 | mock_speaker / mock_speaker_identity | ROS 參數 user_id、location、azimuth_deg | 每 0.5 秒發布模擬聲紋與方位；目前不接收音訊 |
+| voice_detect / speaker_identity | Windows 麥克風、本機 profile | 管理 Windows worker，發布 identity、recognition、direction。缺少方位仍會發布身分 |
 | chat / workbench_chat | agent/input、identity、HTTP 8767、內部 Jarvis ASR 文字 | 結合對話記憶、當輪身分、方向與文字；Ollama 工具循環、Inventory、手臂派送、結果與 trace |
 | agent / workbench_agent | agent/input | 舊版句型／Qwen 工具選擇，單次 Inventory 查詢或動作；結果、語音與手臂命令。不消費聲紋 Topic |
 | state / workbench_state | Inventory Service、可選 arm/v1/event 與 state | 查詢、規劃、發布快照；3D 連動時依里程碑更新位置及持久任務帳本、回報 arm_result；舊即時模擬直接更新位置 |
@@ -153,13 +165,13 @@ Ollama、SQLite、Windows TTS、parec/paplay 不是本套件 ROS 節點。`plan`
 
 ```mermaid
 sequenceDiagram
-  participant ID as 模擬聲紋節點
+  participant ID as 真實或模擬聲紋節點
   participant ASR as ASR或文字發布端
   participant C as Chat
   participant L as Ollama
   participant S as State
-  ID->>C: speaker/identity 每0.5秒更新
-  ASR->>C: agent/input 文字與utterance_id
+  ID->>C: identity 身分、recognition 分數與 direction 方位
+  ASR->>C: 連續語音文字與收音結束時間，或 agent/input
   C->>C: 固定當輪actor與speaker_context
   C->>C: 取得此會話內該使用者的歷史
   C->>L: 系統規則＋身分方向＋歷史＋當輪文字
@@ -175,9 +187,9 @@ sequenceDiagram
   C-->>ASR: agent/result（發布給訂閱者）
 ```
 
-`use_speaker_identity=false` 為預設，使用手動選定／輸入的 user_id。true 時，文字提交當下取最新聲紋觀測，身分固定到該輪結束；來源過期 3 秒、未收到觀測或未知身分時使用空 actor，不退回手動選人。方位角只是相對麥克風的方向，不會自動換算成手臂座標或交付區。
+預設用手動身分。主控台切到 `speaker_source=voice_detect` 後，Jarvis 只接納真實聲紋觀測，經 profile 對應表及 Inventory 查核後取得工作台 `user_id`。文字入口取提交前 3 秒的觀測，連續語音依發話結束時間近似配對。未知、過期或未登記使用空 actor。方位角是相對麥克風的方向。
 
-這是時間近似配對，尚無共同 audio_segment_id；辨識過程中換人或多人同時發話，不能保證文字歸屬。真實聲紋模型、音訊共享、聲源定位與精確片段對齊仍待實作。
+目前兩個收音程序各自擷取音訊，以時間近似配對。多人同時發話、真人辨識與方位精度仍需現場驗收。
 
 每個 HTTP 會話內按 user ID 分開模型歷史，最多 32 位、每位 10 輪；未知身分不保存個人歷史。ROS 輸入另按 actor 分配會話。監控頁的 turns 仍會顯示各輪資料，這不是使用者存取權限系統；歷史只在 RAM，節點重啟消失。
 
@@ -241,7 +253,7 @@ sequenceDiagram
   end
 ```
 
-`set_home` 只改預設收納位置，`move` 只改目前登記位置，兩者不是搬運指令。`place` 可放預設位置、工作檯桌面或交付區；`pick` 預設拿到工作檯桌面；`restore` 回各自預設位置；`tidy` 只處理工作檯桌面上的物品。
+`set_home` 只改預設收納位置，`move` 只改目前登記位置，兩者不是搬運指令。`place` 可放預設位置、工作檯桌面、左交付區、前交付區或右交付區；`pick` 預設拿到工作檯桌面；`restore` 回各自預設位置；`tidy` 只處理工作檯桌面上的物品。收納區 A／B／C 分屬 U_A／U_B／U_C，位置與通訊格式見 [節點 API](NODE_API_CONTRACTS.md#位置與使用者)。
 
 一般模式的「已派送」不代表完成。主要的 3D 連動模式已有 v1 狀態、失敗、取消與急停回報，以及資料庫確認；仍使用 JSON Topic，沒有 ROS Action server，也沒有實體感測驗證。取放失敗、持物及位置不確定的處理見 [ARM_CHAT_INTEGRATION.md](ARM_CHAT_INTEGRATION.md)。
 
@@ -249,7 +261,7 @@ sequenceDiagram
 
 Ubuntu-D 工作區 `/mnt/d/Robotics/project_a_ws`；Windows 對應 `D:\Robotics\project_a_ws`。admin 與 chat 只監聽 127.0.0.1，分別預設 8765、8767，瀏覽器透過 WSL localhost 轉送存取。對接其他電腦時應使用 ROS 網路／domain 配置，不能假設上述 HTTP 已開放遠端存取。
 
-admin 可管理 state、chat、agent、monitor、mock_speech、microphone、speaker、mock_speaker、arm_sim。聲紋區可套用模擬參數、查看觀測；Jarvis 停止時可選身分來源，下次啟動生效。也可從終端啟動 `chat --ros-args -p use_speaker_identity:=true`，避免與 admin 已啟動的 chat 重複。admin 切換 chat／agent 會停止由它管理的另一版本；外部程序需從原終端停止。
+admin 分別顯示正式、模擬與監控節點。聲紋區可設定 Windows 裝置、辨識參數及 profile 對應，透過 Jarvis 的 ROS 參數服務切換下一輪身分來源。也可從終端啟動 `chat --ros-args -p speaker_source:=voice_detect`，避免與 admin 已啟動的 chat 重複。admin 切換 chat／agent 會停止由它管理的另一版本。外部程序由原終端管理。
 
 `scripts/chat_demo.py` 使用資料庫副本與預設 domain 88，自動啟動 state（arm_tracking=true）、arm_sim、chat。主控台模式預設選 3D 連動；直接呼叫 admin API 未提供 mode 時仍保留舊 simulation 預設。對接寫入驗收必須使用副本。
 

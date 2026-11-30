@@ -6,10 +6,17 @@ import time
 import uuid
 from collections import OrderedDict, deque
 
+from project_a_llm.workbench_layout import DEMO_OBJECTS, DELIVERY_LOCATIONS, STORAGE_ZONES, WORKTOP
+
 PREFIX = "/project_a/arm/v1"
-LOCATIONS = {"A1": [-0.42, 0.22, 0.04], "A2": [-0.22, 0.42, 0.04],
-             "B1": [0.22, 0.42, 0.04], "B2": [0.42, 0.22, 0.04],
-             "工作檯桌面": [-0.28, -0.28, 0.04], "交付區": [0.28, -0.28, 0.04]}
+LOCATIONS = {zone: [x, 0.38, 0.04] for zone, x in zip(STORAGE_ZONES, (-0.33, 0.0, 0.33))}
+LOCATIONS.update({
+    WORKTOP: [0.0, -0.21, 0.04],
+    DELIVERY_LOCATIONS[0]: [-0.55, -0.12, 0.04],
+    DELIVERY_LOCATIONS[1]: [0.0, -0.51, 0.04],
+    DELIVERY_LOCATIONS[2]: [0.55, -0.12, 0.04],
+})
+DEMO_WORLD = {oid: slot for oid, _, _, slot in DEMO_OBJECTS}
 HOME = [0.0, 0.28, 0.42]
 FAULTS = ("none", "object_not_found", "camera_timeout", "grasp_failed",
           "place_verification_failed", "singularity", "control_deviation")
@@ -76,7 +83,7 @@ class ArmSimulator:
         self.plan = []
         self.step_index = 0
         self.config = dict(vision_sec=1.5, motion_sec=1.8, gripper_sec=0.7, fault="none")
-        self.objects = {"P01": "A1", "E01": "A2", "R01": "B1"}
+        self.objects = DEMO_WORLD.copy()
         self.world_source = "demo"
         self.world_used = False
         self.last_request = None
@@ -171,8 +178,6 @@ class ArmSimulator:
         if cmd == "handover" and data["source_location"] == data["target_location"]:
             raise ProtocolError("INVALID_REQUEST", "Source and target must differ")
         target = data.get("target_location")
-        if target in ("A1", "A2", "B1", "B2") and any(k != obj and v == target for k, v in self.objects.items()):
-            raise ProtocolError("TARGET_OCCUPIED", "Target slot is occupied")
         self.active = data
         self.world_used = True
         self.error = None
@@ -310,12 +315,9 @@ class ArmSimulator:
     def reset_world(self, objects=None):
         if self.active or self.mode != "IDLE" or self.held_object:
             raise ProtocolError("INVALID_STATE", "Reset requires idle, unlatched arm and empty gripper")
-        values = objects if objects is not None else {"P01": "A1", "E01": "A2", "R01": "B1"}
-        if not isinstance(values, dict) or not values or any(not isinstance(k, str) or not k or len(k) > 128 or v not in LOCATIONS for k, v in values.items()):
+        values = objects if objects is not None else DEMO_WORLD
+        if not isinstance(values, dict) or any(not isinstance(k, str) or not k or len(k) > 128 or v not in LOCATIONS for k, v in values.items()):
             raise ProtocolError("INVALID_REQUEST", "World requires object IDs and known locations")
-        for slot in ("A1", "A2", "B1", "B2"):
-            if list(values.values()).count(slot) > 1:
-                raise ProtocolError("TARGET_OCCUPIED", "Multiple objects in single slot")
         self.objects = dict(values)
         self.world_source = "snapshot" if objects is not None else "demo"
         self.world_used = True

@@ -11,6 +11,8 @@ import uuid
 from urllib.error import HTTPError
 from urllib.request import Request, ProxyHandler, build_opener
 
+from project_a_llm.inventory import initialize
+
 
 def main():
     root = Path(__file__).resolve().parents[3]
@@ -20,7 +22,10 @@ def main():
         with sqlite3.connect(f"file:{root/'data/workbench.sqlite3'}?mode=ro", uri=True) as source:
             with sqlite3.connect(database) as dest:
                 source.backup(dest)
+                initialize(dest)
                 dest.execute("UPDATE objects SET location=home_location")
+                dest.execute("""INSERT OR IGNORE INTO objects
+                    (object_id,name,owner,location,home_location) VALUES ('CAL01','計算機','U_C','C','C')""")
         env = dict(os.environ, ROS_DOMAIN_ID='95', PROJECT_A_DB=str(database), XDG_STATE_HOME=folder)
         def api(port, path, data=None):
             request = Request(f'http://127.0.0.1:{port}'+path,
@@ -59,7 +64,7 @@ def main():
                 receipts = [e['result'] for e in state['events'] if e.get('turn_id')==tid and e['kind']=='action_result']
                 if expected is None:
                     assert not receipts and not state['turns'][-1]['error'], state['turns'][-1]
-                    assert location('P01') == 'A1'
+                    assert location('P01') == 'A'
                     print('PASS unassigned/unknown identity: no movement, no tool loop', flush=True)
                     return state
                 assert receipts and receipts[-1]['execution']==expected, dict(receipts=receipts,
@@ -77,10 +82,10 @@ def main():
             turn('幫我把我的橡皮擦拿到工作檯桌面。', 'simulated_completed','E01')
             result = turn('清理桌面。', 'simulated_completed')
             assert len(result['receipts'])>=2
-            assert location('P01')=='A1' and location('E01')=='A2'
+            assert location('P01')=='A' and location('E01')=='A'
             api(19068,'/api/config',dict(fault='object_not_found'))
             turn('把我的筆拿到工作檯桌面。', 'incomplete')
-            assert location('P01')=='A1'
+            assert location('P01')=='A'
             print('PASS real LLM, sequential batch, ROS milestones, DB confirmation, fault without destination update',flush=True)
             api(19068,'/api/control',dict(schema_version='1.0',request_id=str(uuid.uuid4()),
                 command='reset_fault',sent_at=time.time()))
@@ -99,6 +104,9 @@ def main():
             turn('幫我把我的筆拿到桌面。', 'simulated_completed','P01')
             snapshot=api(19067,'/api/state?session_id='+sid)
             assert snapshot['turns'][-1]['identity_source']=='manual_override'
+            api(19067, '/api/identity', dict(session_id=sid, bypass_speaker_identity=True, user_id='U_C'))
+            turn('請把我的計算機拿到右交付區。', 'simulated_completed')
+            assert location('CAL01') == '右交付區'
             api(19067,'/api/identity',dict(session_id=sid,bypass_speaker_identity=False))
             assert api(19067,'/api/state?session_id='+sid)['identity_source']=='speaker'
             tid=api(19067,'/api/chat',dict(session_id=sid,text='幫我把筆歸位。'))['turn_id']

@@ -29,6 +29,10 @@ def main():
             for name in (source, sink):
                 module = subprocess.check_output(["pactl", "load-module", "module-null-sink", "sink_name="+name], text=True).strip()
                 modules.append(module)
+            microphone = source + '_mic'
+            module = subprocess.check_output(['pactl', 'load-module', 'module-remap-source',
+                'master=' + source + '.monitor', 'source_name=' + microphone], text=True).strip()
+            modules.append(module)
             # Windows synthesizes fixture WAV files; never uses a live microphone.
             script = r'''
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
@@ -62,7 +66,7 @@ foreach ($item in $items) {
                     return list(db.iterdump())
             before = dump()
             env = dict(os.environ, ROS_DOMAIN_ID="87", PROJECT_A_DB=str(dbpath),
-                PROJECT_A_VOICE_SOURCE=source+".monitor", PROJECT_A_TTS_SINK=sink,
+                PROJECT_A_VOICE_SOURCE="unused-default-source", PROJECT_A_TTS_SINK=sink,
                 PROJECT_A_VOICE_IDLE_SECONDS="8", HF_HUB_OFFLINE="1")
             nodes = [("state", ['--ros-args','-p','arm_tracking:=true'] if arm_test else [])]
             if arm_test:
@@ -76,7 +80,7 @@ foreach ($item in $items) {
             def api(path, data=None):
                 req = Request("http://127.0.0.1:18767"+path,
                     data=None if data is None else json.dumps(data).encode(), headers={"Content-Type":"application/json"})
-                with urlopen(req, timeout=5) as response:
+                with urlopen(req, timeout=20) as response:
                     return json.load(response)
             for _ in range(120):
                 try:
@@ -102,10 +106,14 @@ foreach ($item in $items) {
             def play(name):
                 subprocess.run(["paplay", "--device", source, str(directory/(name+".wav"))], check=True)
             until(lambda s:s["service_ready"], "Inventory discovery", 30)
-            api("/api/voice", {"session_id":sid,"action":"start", "wake_name":wake_name, "wake_threshold":wake_threshold})
+            source_id = 'pulse:' + microphone
+            assert any(device['id'] == source_id for device in api('/api/voice/devices')['devices'])
+            api("/api/voice", {"session_id":sid,"action":"start", "wake_name":wake_name,
+                "wake_threshold":wake_threshold, "microphone":source_id})
             until(lambda s:s["voice"]["phase"]=="waiting_wake", "standby ready")
             ready = until(lambda s:s["voice"].get("diagnostics",{}).get("kws_enabled"), "live KWS telemetry")
             diag = ready["voice"]["diagnostics"]
+            assert ready['voice']['microphone'] == source_id and diag['source'] == microphone
             assert diag["keyword"] == wake_name and diag["wake_threshold"] == wake_threshold
             assert diag["confidence"] is None and diag["age_seconds"] < 3
             play("query")

@@ -9,7 +9,7 @@ from project_a_llm.chat_voice import VoiceLoop, normalize_utterance, task_finish
 def voice():
     node = SimpleNamespace(lock=threading.RLock(), voice_event=lambda *a, **k: None,
         sessions={"s": {"busy": False, "phase": "idle", "turns": [
-            {"turn_id": "t", "final": "筆在 A1", "content": "", "error": ""}]}})
+            {"turn_id": "t", "final": "筆在 A", "content": "", "error": ""}]}})
     result = VoiceLoop(node)
     result.sid = "s"
     return result
@@ -39,7 +39,7 @@ def test_slow_model_announces_once():
     spoken = []
     v.speak = lambda text, *a, **k: spoken.append(text)
     threading.Timer(4.4, lambda: v.node.sessions["s"].update(busy=False)).start()
-    assert v.wait_for_answer("t")["final"] == "筆在 A1"
+    assert v.wait_for_answer("t")["final"] == "筆在 A"
     assert spoken == ["我還在處理，請稍等一下。"]
 
 

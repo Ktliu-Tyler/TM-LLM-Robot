@@ -1,4 +1,4 @@
-"""Rebuild the two offline node handoff documents from reviewed content and tool schemas."""
+"""Historical handoff draft with a pointer to the maintained interface records."""
 from pathlib import Path
 import html
 import json
@@ -143,6 +143,10 @@ NODE_ROWS = [
 ]
 
 ARCH = []
+ARCH.append(('update','2026-11-30 現行配置',
+    p('現行工作台由 U_A、U_B、U_C 分別使用 A／B／C 區，共用工作檯和左、前、右交付區。') +
+    p('chat_demo 預設啟動 3D 連動，Jarvis 透過手臂 v1 搬運，再等待 SQLite 回執。') +
+    p('現行完整規格見 NODE_API_CONTRACTS.md 與 ARM_API_V1.md，實作驗收見 ARM_CHAT_INTEGRATION.md。以下各節記錄 2026-11-23 的交接草稿。')))
 ARCH.append(('scope','01 架構範圍與狀態',p('目前以 <b>workbench_chat 作為連續對話主節點</b>，資料庫由 workbench_state 提供服務。獨立聲紋節點先發布模擬身分與方位，與 ASR 文字在 chat 中結合。下圖依 2026-11-23 本機工作區程式整理，包含尚未提交的修改；不代表 GitHub 分支已同步。') + p('圖中的 ROS 節點、內部 Python 模組與外部系統分開標示。實線為已實作通路；「外部手臂執行器」是已有命令契約、接收端仍待整合的邊界。聲紋只有模擬發布端，沒有實際聲音辨識。','note')))
 ARCH.append(('graph','02 完整業務節點架構',main_diagram()+table(['代號','通訊介面','作用'],[
 ['①','/project_a/speaker/identity','user_id、位置標籤、水平角與發布時間；chat 可選擇採用。'],
