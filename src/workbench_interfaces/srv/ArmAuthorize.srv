@@ -1,0 +1,5 @@
+string boot_id
+string request_json
+---
+bool ok
+string error

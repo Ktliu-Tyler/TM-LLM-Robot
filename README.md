@@ -2,6 +2,10 @@
 
 以 ROS 2 Humble、Qwen 與 SQLite 實作的智慧工作台助理。Jarvis 可透過文字或連續語音查詢物品、安排搬運，並等待 3D 手臂與 SQLite 回執。
 
+## 八格工作台雙機聯調
+
+TM5 電腦與 Windows 主控端可由此分支各自部署。從 [八格工作台雙機部署與驗收](docs/TEAM_TM5_LAN_DEPLOYMENT.md) 開始，先跑組員 Mock，再依現場校正進行實機驗收。
+
 ## 快速開始
 
 在已安裝 ROS 2 Humble 與 colcon 的 Ubuntu-D 中，從本儲存庫根目錄執行：
