@@ -32,7 +32,7 @@ Place_L            Workbrench            Place_R
 - Arm v1 的 `source_location` 和 `target_location` 使用表中的精確 ID。指令、事件的 `object_location`、狀態快照及跨機庫存同步使用相同位置。未確認的現址以 `UNKNOWN` 表示，夾爪持有以 `GRIPPER` 表示，兩者是物品狀態。
 - SQLite 的 `locations.location` 與 `objects.location` 使用同一套 ID。SQLite 與 Inventory 查詢結果的 `home_location` 使用八個收納格之一，或以空值表示尚未登記。
 - 一筆 `retrieve` 由 TM5 端查詢物品現址及 `home_location`，來源須為 `Workbrench`，目的地是物品的確切收納格。搬運到桌面或交付區只更新現址，保留原始儲位。
-- 測試物品初始配置為 `P01 → A1`、`E01 → A2`、`R01 → B1`、`CAL01 → B2`。其餘四格起始為空。
+- 測試物品初始配置為筆 `P01 → A1`、橡皮擦 `E01 → A4`、立可帶 `CT01 → B1`、筆芯盒 `LEAD01 → B2`。物品 ID 與更換規則見 [預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。
 
 例如，將筆從 A1 交付到左側時，`object_id` 為 `P01`，`source_location` 為 `A1`，`target_location` 為 `Place_L`。成功回報後，現址為 `Place_L`，原始儲位仍是 `A1`。
 
