@@ -77,13 +77,23 @@ def main():
                     time.sleep(0.25)
             else:
                 raise RuntimeError("控制室啟動逾時")
-            for name in ("state", "arm_sim", "chat"):
-                payload = json.dumps({"node":name,"action":"start","mode":"arm_simulation"}).encode()
-                request = Request(base+"/api/control", data=payload,
-                    headers={"Content-Type":"application/json","X-Workbench":"1"})
+            auto_arm = os.getenv("PROJECT_A_AUTO_ENABLE_ARM", "0") == "1"
+            startup_mode = "arm_simulation" if auto_arm else "normal"
+            startup_nodes = ("state", "arm_sim", "chat") if auto_arm else ("state", "chat")
+            for name in startup_nodes:
+                payload = json.dumps({"node": name, "action": "start", "mode": startup_mode}).encode()
+                request = Request(base + "/api/control", data=payload,
+                    headers={"Content-Type": "application/json", "X-Workbench": "1"})
                 with opener.open(request, timeout=15) as response:
                     json.load(response)
-            print("控制室已啟動：Jarvis → 3D 手臂 → 完成回報 → 資料庫副本。", flush=True)
+            if auto_arm:
+                print("控制室已啟動（已自動開啟 3D 模擬手臂串聯）：Jarvis → 3D 手臂 → 資料庫副本。", flush=True)
+            else:
+                print(
+                    f"控制室已啟動（機械手臂串聯預設關閉）：請開啟 http://localhost:{port} "
+                    "先測試單節點連線，確認無誤後即可從主控台一鍵開啟機械手臂串聯。",
+                    flush=True,
+                )
             while all(proc.poll() is None for proc in processes):
                 try:
                     processes[-1].wait(timeout=1)

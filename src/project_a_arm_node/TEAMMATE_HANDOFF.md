@@ -266,14 +266,19 @@ ros2 run project_a_arm_node lan_gateway --ros-args -p lan_host:=0.0.0.0 -p lan_p
 
 ## 5. 主控電腦與 TM5 電腦雙機聯調啟動步驟
 
-1. **TM5 電腦**啟動 `robot_node`（或組員節點 + `lan_gateway`），確認區網 IP（例如 `192.168.1.50:8769`）。
-2. **主控電腦（Ubuntu-D）**啟動主控台（不要勾選本機 3D `arm_sim`，改開 `state` 的連動模式 + `chat`）並在另一終端啟動 `lan_client`：
+1. **TM5 電腦**啟動 `robot_node`（或組員節點 + `lan_gateway`），確認區網 IP（例如 `192.168.1.50:8769`）。可先於瀏覽器開啟 `http://192.168.1.50:8769` 進行單節點獨立測試。
+2. **主控電腦（Ubuntu-D）**啟動主控台（預設**關閉**機械手臂串聯，不會在啟動時誤觸手臂）：
    ```bash
    cd /mnt/d/Robotics/project_a_ws
    source /opt/ros/humble/setup.bash
    source install/setup.bash
-   ros2 run project_a_arm_node lan_client --ros-args -p remote_url:=http://192.168.1.50:8769
+   python3 scripts/chat_demo.py
    ```
+   開啟主控台 `http://localhost:8765`，找到 **「機械手臂串聯與跨機控制」** 區塊：
+   - 串聯目標選 **「跨機機械手臂節點（HTTP+SSE 區網橋接）」**，填入 `http://192.168.1.50:8769`（及選用 `X-Arm-Token`）。
+   - 先按 **「🔍 測試單節點連線」**，確認顯示 `單節點連線正常`、`executor_online=true`、`狀態=IDLE`。
+   - 確認無誤後，按 **「⚡ 開啟機械手臂串聯」**：主控台會自動啟動 `workbench_arm_lan_client`、將 `workbench_state` 切換至手臂回執追蹤模式，並即時開啟 Jarvis 連續對話的手臂呼叫權限（無須另外手開終端執行 `lan_client`）。
+   - *(備用純命令列啟動：`ros2 run project_a_arm_node lan_client --ros-args -p remote_url:=http://192.168.1.50:8769`)*
 3. **驗收檢查表**：
    - [ ] **相機確認有物取放**：對 Jarvis 說「我是員工A，幫我拿我的筆」→ 相機確認 `A1` 有 `P01`（回報 `object_found`）→ 夾到 `Workbrench` → 主控台 SQLite 顯示 `P01` 在 `Workbrench`。
    - [ ] **相機確認無物防偏差**：手動把 `A4` 橡皮擦拿走，對 Jarvis 說「幫我拿橡皮擦」→ 相機回報 `OBJECT_NOT_FOUND` → 手臂維持 `IDLE`、主控台 SQLite 自動將 `E01` 更新為 `UNKNOWN` 並由語音誠實告知。

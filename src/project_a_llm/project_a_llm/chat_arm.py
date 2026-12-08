@@ -1,4 +1,4 @@
-"""Bounded sequential v1 arm execution (handover & store) from conversation worker thread."""
+"""Bounded sequential v1 arm execution (handover, pick, place, store, home & controls)."""
 import json
 import threading
 import time
@@ -13,6 +13,7 @@ class ChatArm:
         self.condition = threading.Condition()
         self.state, self.seen = {}, 0
         self.pending = {}
+        self.control_pending = {}
         self.command = node.create_publisher(String, "/project_a/arm/v1/command", 10)
         self.control = node.create_publisher(String, "/project_a/arm/v1/control", 10)
         node.create_subscription(
@@ -32,7 +33,14 @@ class ChatArm:
     def on_event(self, msg):
         data = json.loads(msg.data)
         with self.condition:
-            item = self.pending.get(data.get("request_id"))
+            rid = data.get("request_id")
+            ctrl_item = self.control_pending.get(rid)
+            if ctrl_item is not None and data.get("boot_id") == ctrl_item["boot"]:
+                if data.get("event") in ("control_completed", "rejected") or data.get("terminal"):
+                    ctrl_item["result"] = data
+                    self.condition.notify_all()
+
+            item = self.pending.get(rid)
             if item is not None and data.get("boot_id") == item["boot"]:
                 item["events"].append(data)
                 if data.get("event") == "rejected":
@@ -41,6 +49,16 @@ class ChatArm:
                         error=data.get("error"),
                         simulated=bool(data.get("simulated", False)),
                         physical_completion=False,
+                        terminal=True,
+                    )
+                elif item.get("direct_event_completion") and data.get("event") == "task_completed":
+                    outcome = data.get("outcome")
+                    item["result"] = dict(
+                        execution="completed" if outcome == "SUCCEEDED" else ("aborted" if outcome == "ABORTED" else "failed"),
+                        outcome=outcome,
+                        error=data.get("error"),
+                        simulated=bool(data.get("simulated", False)),
+                        physical_completion=bool(data.get("physical_completion", False)),
                         terminal=True,
                     )
                 self.condition.notify_all()
@@ -57,6 +75,85 @@ class ChatArm:
         with self.condition:
             return {**self.state, "online": time.monotonic() - self.seen < 3}
 
+    def has_active_task(self):
+        with self.condition:
+            online = time.monotonic() - self.seen < 3
+            return bool(self.pending) or (online and self.state.get("state") in ("BUSY", "PAUSED"))
+
+    def execute_control(self, ctrl_cmd, actor, turn_id, emit):
+        """Send stop / resume / abort / reset_fault / reset_stop directly to /project_a/arm/v1/control."""
+        with self.condition:
+            state = self.snapshot()
+            if not state["online"] or not state.get("boot_id"):
+                return dict(
+                    execution="unavailable",
+                    command=ctrl_cmd,
+                    error="機械手臂目前離線，請確認手臂節點與跨機橋接是否已連線",
+                    state=state,
+                    physical_completion=False,
+                )
+            rid = str(uuid.uuid4())
+            has_waiter = bool(self.pending)
+            ctrl_item = dict(boot=state["boot_id"], result=None)
+            self.control_pending[rid] = ctrl_item
+
+        request = dict(
+            schema_version="1.0",
+            request_id=rid,
+            command=ctrl_cmd,
+            sent_at=time.time(),
+        )
+        try:
+            emit("arm_dispatch", api="/project_a/arm/v1/control", command=request)
+            self.control.publish(String(data=json.dumps(request, ensure_ascii=False)))
+            deadline = time.monotonic() + 5.0
+            while True:
+                with self.condition:
+                    res = ctrl_item["result"]
+                    if res is not None or time.monotonic() >= deadline:
+                        break
+                    self.condition.wait(0.1)
+
+            if res is None:
+                return dict(
+                    execution="incomplete",
+                    command=ctrl_cmd,
+                    error="控制指令等待手臂確認逾時",
+                    physical_completion=False,
+                )
+            if res.get("event") == "rejected":
+                return dict(
+                    execution="incomplete",
+                    command=ctrl_cmd,
+                    error=res.get("error") or "控制指令遭手臂拒絕",
+                    receipts=[dict(execution="rejected", error=res.get("error"))],
+                    physical_completion=False,
+                )
+
+            # If abort was sent when no chat worker is waiting on the active task, wait for safe return to settle
+            if ctrl_cmd == "abort" and not has_waiter:
+                settle_end = time.monotonic() + 65.0
+                while time.monotonic() < settle_end:
+                    snap = self.snapshot()
+                    if not snap["online"] or snap.get("state") in ("IDLE", "FAULT", "ESTOP"):
+                        break
+                    time.sleep(0.15)
+
+            snap_after = self.snapshot()
+            is_phys = bool(snap_after.get("physical_driver")) and not bool(snap_after.get("simulated", True))
+            return dict(
+                execution="completed" if is_phys else "simulated_completed",
+                control_command=ctrl_cmd,
+                arm_state=snap_after.get("state"),
+                held_object=snap_after.get("held_object"),
+                receipts=[dict(execution="completed", command=ctrl_cmd, state=snap_after.get("state"))],
+                remaining=0,
+                physical_completion=is_phys,
+            )
+        finally:
+            with self.condition:
+                self.control_pending.pop(rid, None)
+
     def execute(self, tasks, actor, turn_id, emit, *, store_request=None):
         receipts = []
         deadline = time.monotonic() + 300
@@ -64,15 +161,30 @@ class ChatArm:
         if store_request is not None:
             dispatch_items = [store_request]
         else:
-            dispatch_items = [
-                {
-                    "command": "handover",
-                    "object_id": t["object_id"],
-                    "source_location": t["source_location"],
-                    "target_location": t["target_location"],
-                }
-                for t in tasks
-            ]
+            dispatch_items = []
+            for t in tasks:
+                cmd_type = t.get("command", "handover")
+                if cmd_type == "home":
+                    dispatch_items.append({"command": "home"})
+                elif cmd_type == "pick":
+                    dispatch_items.append({
+                        "command": "pick",
+                        "object_id": t["object_id"],
+                        "source_location": t["source_location"],
+                    })
+                elif cmd_type == "place":
+                    dispatch_items.append({
+                        "command": "place",
+                        "object_id": t["object_id"],
+                        "target_location": t["target_location"],
+                    })
+                else:
+                    dispatch_items.append({
+                        "command": "handover",
+                        "object_id": t["object_id"],
+                        "source_location": t["source_location"],
+                        "target_location": t["target_location"],
+                    })
 
         if not dispatch_items:
             return dict(
@@ -85,19 +197,26 @@ class ChatArm:
         for index, spec in enumerate(dispatch_items):
             rid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"arm-v1/{turn_id}/{index}/{spec}"))
             cmd_name = spec.get("command", "handover")
-            default_to = 120 if cmd_name == "store" else 90
+            default_to = 120 if cmd_name == "store" else (45 if cmd_name == "home" else 90)
             request = dict(
                 schema_version="1.0",
                 request_id=rid,
                 command=cmd_name,
                 sent_at=time.time(),
                 timeout_sec=min(default_to, max(1, deadline - time.monotonic())),
-                user_id=actor,
             )
+            if actor:
+                request["user_id"] = actor
             if cmd_name == "store":
                 if spec.get("object_ids"):
                     request["object_ids"] = list(spec["object_ids"])
-            else:
+            elif cmd_name == "pick":
+                request["object_id"] = spec["object_id"]
+                request["source_location"] = spec["source_location"]
+            elif cmd_name == "place":
+                request["object_id"] = spec["object_id"]
+                request["target_location"] = spec["target_location"]
+            elif cmd_name == "handover":
                 for k in ("object_id", "source_location", "target_location"):
                     request[k] = spec[k]
 
@@ -110,18 +229,32 @@ class ChatArm:
                 ):
                     self.condition.wait(0.1)
                 state = self.snapshot()
-                if not state["online"] or state.get("state") != "IDLE" or state.get("held_object"):
-                    err_label = (
-                        "手臂目前處於暫停狀態（PAUSED），請先在控制面板選擇繼續或放棄放回"
-                        if state.get("state") == "PAUSED"
-                        else "手臂離線、忙碌、持物或故障"
-                    )
+                held = state.get("held_object")
+                gripper_conflict = (
+                    (held != spec.get("object_id")) if cmd_name == "place" else bool(held)
+                )
+                if not state["online"] or state.get("state") != "IDLE" or gripper_conflict:
+                    if not state["online"]:
+                        err_label = "機械手臂離線（請確認主控台已連線至手臂節點）"
+                    elif state.get("state") == "PAUSED":
+                        err_label = "手臂目前處於暫停狀態（PAUSED），請先說「繼續」或「放棄並放回」"
+                    elif cmd_name == "place" and held != spec.get("object_id"):
+                        err_label = f"夾爪目前持有 {held or '無物品'}，與要放置的 {spec.get('object_id')} 不符"
+                    elif gripper_conflict:
+                        err_label = f"夾爪目前正持有 {held}，請先將其放置到工作區／交付區或執行放棄放回"
+                    else:
+                        err_label = f"手臂目前為 {state.get('state')}，無法接受新任務"
                     rec = dict(execution="unavailable", error=err_label, state=state)
                     if spec.get("object_id"):
                         rec["object_id"] = spec["object_id"]
                     receipts.append(rec)
                     break
-                item = dict(boot=state["boot_id"], events=[], result=None)
+                item = dict(
+                    boot=state["boot_id"],
+                    events=[],
+                    result=None,
+                    direct_event_completion=(cmd_name == "home"),
+                )
                 self.pending[rid] = item
 
             try:
@@ -134,7 +267,6 @@ class ChatArm:
                     dt = max(0.0, now - last_loop_mono)
                     last_loop_mono = now
                     with self.condition:
-                        # Do not time out the request while the operator has paused the arm
                         if self.state.get("state") == "PAUSED":
                             expires = min(deadline, expires + dt)
                         events, item["events"] = item["events"], []

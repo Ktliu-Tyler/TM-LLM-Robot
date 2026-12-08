@@ -6,10 +6,46 @@
 #liveSpeakerForm{margin:16px 0}#liveSpeakerForm h3{font-size:16px;margin:12px 0 6px}.live-fields input{width:92px}#liveMappings{margin:10px 0}.node-category h3{font-size:15px;padding:9px 0;color:#21675e}
 .speaker-scores{margin:14px 0}.speaker-scores h3{margin-bottom:4px}.speaker-scores table{width:100%;border-collapse:collapse;margin-top:8px}.speaker-scores td,.speaker-scores th{padding:6px 8px;text-align:left;border-bottom:1px solid #e0e6e1}.speaker-scores td:nth-child(2){font-variant-numeric:tabular-nums}
 .tts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0}.tts-grid label{display:flex;flex-direction:column;gap:5px;font-size:14px}.tts-range{display:flex;gap:8px;align-items:center}.tts-range input[type=range]{flex:1;padding:0;border:0;background:transparent}.tts-range input[type=number]{width:78px}
+.arm-pill{padding:5px 12px;border-radius:999px;font-weight:700;font-size:13px;background:#e4ebe8;color:#3d5855}.arm-pill.on{background:#d4efe8;color:#0e654f}.arm-pill.warn{background:#fceacc;color:#8a4f08}
+button.warn{background:#d98218;color:white;border-color:#c67310}button.danger{background:#b8393e;color:white;border-color:#a52e33}
 </style>
 <header><h1>工作台控制室</h1><span id="connection">連線中</span></header>
 <div id="feedback" role="status"></div><main>
-<section class="wide"><div class="head"><h2>3D 手臂模擬與 API 測試</h2><div class="formrow"><button id="armReload">重新載入模擬視窗</button><a id="armOpen" target="_blank">另開 3D 視窗</a></div></div><label><input id="armLegacy" type="checkbox"> 接收舊版 Agent 的搬運命令（下次啟動生效，僅限隔離測試環境）</label><p id="armOffline">從節點管理啟動「3D 手臂模擬」。模擬器不控制實體手臂，也不寫資料庫。</p><iframe id="armFrame" title="3D 手臂模擬與 API 測試" style="display:none;width:100%;height:1080px;border:0;border-radius:10px"></iframe></section>
+<section class="wide">
+  <div class="head">
+    <h2>機械手臂串聯與跨機控制（LLM 連續對話 ↔ 機械手臂）</h2>
+    <span id="armLinkBadge" class="arm-pill">● 機械手臂串聯：未開啟（預設關閉）</span>
+  </div>
+  <div class="tts-grid">
+    <label>串聯目標模式
+      <select id="armBackend">
+        <option value="lan">跨機機械手臂節點（HTTP + SSE · 實機或跨機測試節點）</option>
+        <option value="sim_3d">本機 3D 模擬手臂（:8768）</option>
+      </select>
+    </label>
+    <label>遠端手臂單節點網址（跨機模式使用）
+      <input id="armRemoteUrl" style="width:100%" value="http://127.0.0.1:8769" placeholder="例如 http://192.168.1.50:8769">
+    </label>
+    <label>X-Arm-Token（若遠端節點有設定才需填）
+      <input id="armToken" type="password" style="width:100%" placeholder="預設留空">
+    </label>
+  </div>
+  <div class="formrow" style="margin-top:10px">
+    <button id="armProbeBtn" type="button">🔍 測試單節點連線</button>
+    <a id="armRemoteOpen" href="http://127.0.0.1:8769/" target="_blank">另開單節點測試頁</a>
+    <button id="armToggleBtn" type="button" class="primary">⚡ 開啟機械手臂串聯</button>
+  </div>
+  <small id="armProbeStatus" role="status" style="margin-top:8px">建議流程：① 先啟動遠端手臂節點並按「測試單節點連線」確認 ONLINE → ② 按「開啟機械手臂串聯」即可由 Jarvis 連續對話直接操控手臂並同步 SQLite。</small>
+  <div id="armControlBar" class="formrow" style="margin-top:12px;padding-top:10px;border-top:1px solid #e0e6e1" hidden>
+    <strong id="armLiveText" style="font-size:14px;margin-right:6px">手臂狀態：—</strong>
+    <button id="cArmStop" type="button" class="warn">⏸ 緊急暫停 (STOP)</button>
+    <button id="cArmResume" type="button">▶ 繼續執行 (RESUME)</button>
+    <button id="cArmAbort" type="button" class="danger">↩ 放棄並安全放回 (ABORT)</button>
+    <button id="cArmHome" type="button">🏠 回待命點 (HOME)</button>
+    <button id="cArmResetFault" type="button">解除故障 (FAULT)</button>
+  </div>
+</section>
+<section class="wide"><div class="head"><h2>3D 手臂模擬與 API 測試</h2><div class="formrow"><button id="armReload">重新載入模擬視窗</button><a id="armOpen" target="_blank">另開 3D 視窗</a></div></div><label><input id="armLegacy" type="checkbox"> 接收舊版 Agent 的搬運命令（下次啟動生效，僅限隔離測試環境）</label><p id="armOffline">從上方「機械手臂串聯」選擇本機 3D 模擬（或從節點管理啟動「3D 手臂模擬」）。</p><iframe id="armFrame" title="3D 手臂模擬與 API 測試" style="display:none;width:100%;height:1080px;border:0;border-radius:10px"></iframe></section>
 <section><div class="head"><h2>節點管理</h2><select id="mode" aria-label="狀態節點啟動模式"><option value="arm_simulation">3D 手臂連動</option><option value="simulation">即時資料模擬（無手臂）</option><option value="normal">一般派送</option></select></div><div id="nodes" class="nodes"></div></section>
 <section><div class="head"><h2>工作台分布</h2><small id="last"></small></div><div class="zones" id="zones"></div><small id="users"></small></section>
 <section class="wide">
@@ -116,6 +152,7 @@ const names={state:"資料庫狀態",chat:"Jarvis 對話 Agent（新版／含搬
 names.voice_detect="真實聲紋辨識（組員節點）";
 names.mock_speaker="模擬聲紋與方向";
 names.arm_sim="3D 手臂模擬";
+names.arm_lan="跨機手臂橋接（lan_client）";
 const el=(tag,text,cls)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e};
 let lastId="",busy=false;
 async function api(path,data){
@@ -123,7 +160,7 @@ async function api(path,data){
  const out=await res.json();if(!res.ok)throw Error(out.error);return out;
 }
 const groups={
-  "正式節點":["state","chat","voice_detect","agent","microphone","speaker"],
+  "正式節點":["state","chat","arm_lan","voice_detect","agent","microphone","speaker"],
   "模擬節點":["arm_sim","mock_speaker","mock_speech"],
   "監控節點":["monitor"]
 };
@@ -177,6 +214,41 @@ function drawSpeakerScores(observation,last){
  $("liveScoreTable").hidden=!rows.length;
 }
 function draw(s){
+ const ab=s.arm_bridge||{enabled:false,backend:"lan",remote_url:"http://127.0.0.1:8769",arm:{}};
+ if(!draw.armInitialized){
+  $("armBackend").value=ab.backend||"lan";
+  $("armRemoteUrl").value=ab.remote_url||"http://127.0.0.1:8769";
+  draw.armInitialized=true;
+ }
+ const curRemote=($("armRemoteUrl").value||ab.remote_url||"http://127.0.0.1:8769").trim();
+ $("armRemoteOpen").href=curRemote.endsWith("/")?curRemote:(curRemote+"/");
+ const armInfo=ab.arm||{};
+ const badge=$("armLinkBadge"), toggleBtn=$("armToggleBtn");
+ toggleBtn.dataset.enabled=ab.enabled?"1":"0";
+ if(!ab.enabled){
+  badge.className="arm-pill";
+  badge.textContent="● 機械手臂串聯：未開啟（預設關閉）";
+  toggleBtn.textContent="⚡ 開啟機械手臂串聯";
+  toggleBtn.className="primary";
+ }else{
+  const bLabel=ab.backend==="lan"?"跨機區網":"本機 3D 模擬";
+  badge.className="arm-pill "+(armInfo.online?"on":"warn");
+  badge.textContent=`● 已開啟（${bLabel}）· ${armInfo.online?(armInfo.state||"IDLE"):"等待手臂心跳"}`;
+  toggleBtn.textContent="⏹ 關閉機械手臂串聯";
+  toggleBtn.className="danger";
+ }
+ $("armBackend").disabled=ab.enabled;
+ $("armRemoteUrl").disabled=ab.enabled||$("armBackend").value!=="lan";
+ $("armToken").disabled=ab.enabled||$("armBackend").value!=="lan";
+ $("armControlBar").hidden=!ab.enabled;
+ if(ab.enabled){
+  $("armLiveText").textContent=armInfo.online?`手臂即時狀態：${armInfo.state||"IDLE"} / ${armInfo.phase||"IDLE"} · 持物：${armInfo.held_object||"無"}${armInfo.error?" · 錯誤："+armInfo.error.code:""}`:"手臂即時狀態：等待遠端或模擬節點心跳…";
+  $("cArmStop").disabled=!armInfo.online||!["BUSY","IDLE"].includes(armInfo.state);
+  $("cArmResume").disabled=!armInfo.online||armInfo.state!=="PAUSED";
+  $("cArmAbort").disabled=!armInfo.online||!(["PAUSED","BUSY"].includes(armInfo.state)||(armInfo.state==="IDLE"&&armInfo.held_object));
+  $("cArmHome").disabled=!armInfo.online||armInfo.state!=="IDLE"||!!armInfo.held_object;
+  $("cArmResetFault").disabled=!armInfo.online||armInfo.state!=="FAULT";
+ }
  const armOnline=s.nodes.arm_sim.online,armUrl="http://"+location.hostname+":"+s.arm_port+"/";
  $("armOpen").href=armUrl;$("armFrame").style.display=armOnline?"block":"none";$("armOffline").style.display=armOnline?"none":"block";
  $("armLegacy").disabled=s.nodes.arm_sim.managed||armOnline;
@@ -375,5 +447,42 @@ $("cTtsDevice").onclick=async()=>{
  finally{$("cTtsDevice").disabled=false;$("cTtsDevice").textContent="🔊 本機喇叭試播";}
 };
 api("/api/tts").then(fillConsoleTts).catch(()=>{});
+$("armBackend").onchange=()=>{
+ const isLan=$("armBackend").value==="lan"&&$("armToggleBtn").dataset.enabled!=="1";
+ $("armRemoteUrl").disabled=!isLan;$("armToken").disabled=!isLan;
+};
+$("armRemoteUrl").oninput=()=>{
+ const u=$("armRemoteUrl").value.trim();
+ if(u.startsWith("http"))$("armRemoteOpen").href=u.endsWith("/")?u:(u+"/");
+};
+$("armProbeBtn").onclick=async()=>{
+ try{
+  $("armProbeBtn").disabled=true;$("armProbeStatus").textContent="正在連線測試遠端手臂單節點…";
+  const payload={action:"probe",remote_url:$("armRemoteUrl").value.trim()};
+  if($("armToken").value.trim())payload.auth_token=$("armToken").value.trim();
+  const r=await api("/api/arm-bridge",payload);
+  $("armProbeStatus").textContent=`✅ 單節點連線成功（${r.remote_url}）｜模式：${r.mode||"—"}｜ROS 執行器：${r.executor_online?"ONLINE":"OFFLINE"}｜狀態：${r.state||"—"}｜持物：${r.held_object||"無"}｜雙機時鐘差：${r.clock_skew_sec>=0?"+":""}${r.clock_skew_sec}s。確認無誤即可按「開啟機械手臂串聯」！`;
+ }catch(e){$("armProbeStatus").textContent="❌ "+e.message;}
+ finally{$("armProbeBtn").disabled=false;}
+};
+$("armToggleBtn").onclick=async()=>{
+ const wantEnable=$("armToggleBtn").dataset.enabled!=="1";
+ try{
+  $("armToggleBtn").disabled=true;
+  $("armProbeStatus").textContent=wantEnable?"正在啟動機械手臂串聯與 SQLite 狀態追蹤…":"正在關閉機械手臂串聯…";
+  const payload={action:"set_linkage",enabled:wantEnable,backend:$("armBackend").value,remote_url:$("armRemoteUrl").value.trim()};
+  if($("armToken").value.trim())payload.auth_token=$("armToken").value.trim();
+  await api("/api/arm-bridge",payload);
+  $("armProbeStatus").textContent=wantEnable?"✅ 機械手臂串聯已開啟！現在可直接在下方 Jarvis 連續對話下達取物、放置、工作區歸位（store）、回待命點與暫停／續跑／放棄放回。":"⏹ 機械手臂串聯已關閉（LLM 對話不再發送手臂指令）。";
+  await refresh();
+ }catch(e){$("armProbeStatus").textContent="❌ 切換失敗："+e.message;}
+ finally{$("armToggleBtn").disabled=false;}
+};
+for(const [btnId,cmd] of [["cArmStop","stop"],["cArmResume","resume"],["cArmAbort","abort"],["cArmHome","home"],["cArmResetFault","reset_fault"]]){
+ $(btnId).onclick=async()=>{
+  try{await api("/api/arm-bridge",{action:"arm_control",command:cmd});$("armProbeStatus").textContent=`已發送手臂控制指令：${cmd}`;await refresh();}
+  catch(e){$("armProbeStatus").textContent="❌ 控制失敗："+e.message;}
+ };
+}
 refresh();setInterval(refresh,1500);
 </script></html>

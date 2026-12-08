@@ -34,6 +34,7 @@ STATE = "/project_a/workbench/state"
 NODES["mock_speaker"] = "mock_speaker_identity"
 NODES["voice_detect"] = "speaker_identity"
 NODES["arm_sim"] = "workbench_arm_sim"
+NODES["arm_lan"] = "workbench_arm_lan_client"
 
 
 class Console(Node):
@@ -44,10 +45,13 @@ class Console(Node):
         self.arm_port = self.declare_parameter("arm_port", 8768).value
         self.lock = threading.RLock()
         self.speaker_operation = threading.Lock()
+        self.arm_operation = threading.Lock()
         self.speaker_source = 'manual'
         self.children = {}
         self.modes = {}
         self.speaker_config = dict(user_id="", location="", azimuth_deg=0.0)
+        self.arm_state = {}
+        self.arm_state_seen = 0.0
         self.tts = TtsSynthesizer()
         self.identity = IdentityCache()
         self.identity_parameters = self.create_client(SetParametersAtomically,
@@ -65,6 +69,22 @@ class Console(Node):
         self.events = deque(maxlen=40)
         self.directory = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "project_a/logs"
         self.directory.mkdir(parents=True, exist_ok=True)
+        self.arm_bridge_file = self.directory.parent / "arm_bridge.json"
+        saved_bridge = {}
+        if self.arm_bridge_file.is_file():
+            try:
+                saved_bridge = json.loads(self.arm_bridge_file.read_text(encoding="utf-8"))
+            except Exception:
+                saved_bridge = {}
+        # Arm linkage is always OFF by default on console startup until explicitly enabled!
+        self.arm_bridge = {
+            "enabled": False,
+            "backend": saved_bridge.get("backend") if saved_bridge.get("backend") in ("lan", "sim_3d") else "lan",
+            "remote_url": str(os.getenv("PROJECT_A_ARM_URL") or saved_bridge.get("remote_url") or "http://127.0.0.1:8769").rstrip("/"),
+            "auth_token": str(os.getenv("PROJECT_A_ARM_TOKEN") or ""),
+            "active_url": "",
+            "active_token": "",
+        }
         self.logs = {}
         for key in NODES:
             logger = logging.getLogger("workbench." + key)
@@ -76,7 +96,11 @@ class Console(Node):
             logger.propagate = False
             self.logs[key] = logger
         self.test = self.create_publisher(String, "/project_a/test/utterance", 10)
+        self.arm_cmd_pub = self.create_publisher(String, "/project_a/arm/v1/command", 10)
+        self.arm_ctrl_pub = self.create_publisher(String, "/project_a/arm/v1/control", 10)
         self.create_subscription(String, STATE, self.update_snapshot, QoSProfile(
+            depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.create_subscription(String, "/project_a/arm/v1/state", self.receive_arm_state, QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.create_subscription(String, "/project_a/agent/result", self.result, 10)
         self.create_subscription(String, "/project_a/chat/trace",
@@ -198,6 +222,191 @@ class Console(Node):
             self.events.appendleft(event)
         self.logs["agent"].info("RESULT %s", msg.data)
 
+    def receive_arm_state(self, msg):
+        try:
+            data = json.loads(msg.data)
+            if isinstance(data, dict):
+                with self.lock:
+                    self.arm_state = data
+                    self.arm_state_seen = time.monotonic()
+        except (ValueError, TypeError):
+            pass
+
+    def _any_arm_online_locked(self, names=None):
+        active_names = names if names is not None else set(self.get_node_names())
+        for k in ("arm_sim", "arm_lan"):
+            ch = self.children.get(k)
+            if (ch is not None and ch.poll() is None) or NODES[k] in active_names:
+                return True
+        return False
+
+    def _save_arm_bridge_prefs(self):
+        try:
+            payload = {
+                "backend": self.arm_bridge["backend"],
+                "remote_url": self.arm_bridge["remote_url"],
+            }
+            self.arm_bridge_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _set_chat_arm_enabled(self, enabled):
+        chat = self.report()["nodes"]["chat"]
+        if not (chat["online"] or chat["managed"]):
+            return
+        if not self.chat_parameters.wait_for_service(timeout_sec=2.5):
+            return
+        req = SetParametersAtomically.Request()
+        req.parameters = [Parameter("arm_enabled", value=bool(enabled)).to_parameter_msg()]
+        future = self.chat_parameters.call_async(req)
+        ready = threading.Event()
+        future.add_done_callback(lambda _: ready.set())
+        if not ready.wait(4.0):
+            self.chat_parameters.remove_pending_request(future)
+
+    def arm_bridge_status(self):
+        with self.lock:
+            online = (time.monotonic() - self.arm_state_seen) < 3.0 and bool(self.arm_state)
+            return {
+                "enabled": bool(self.arm_bridge["enabled"]),
+                "backend": self.arm_bridge["backend"],
+                "remote_url": self.arm_bridge["remote_url"],
+                "has_token": bool(self.arm_bridge["auth_token"]),
+                "arm": {
+                    "online": online,
+                    "state": self.arm_state.get("state") if online else None,
+                    "phase": self.arm_state.get("phase") if online else None,
+                    "held_object": self.arm_state.get("held_object") if online else None,
+                    "gripper": self.arm_state.get("gripper") if online else None,
+                    "simulated": self.arm_state.get("simulated") if online else None,
+                    "physical_driver": self.arm_state.get("physical_driver") if online else None,
+                    "error": self.arm_state.get("error") if online else None,
+                },
+            }
+
+    def handle_arm_bridge(self, data):
+        from project_a_arm_node.protocol import build_command, build_control
+        from project_a_arm_node.remote_cli import RemoteArmClient
+
+        action = data.get("action", "")
+        if "remote_url" in data and data["remote_url"] is not None:
+            url = str(data["remote_url"]).strip().rstrip("/")
+            if not url.startswith(("http://", "https://")):
+                raise ValueError("遠端手臂網址須以 http:// 或 https:// 開頭，例如 http://192.168.1.50:8769")
+            with self.lock:
+                self.arm_bridge["remote_url"] = url
+        if "auth_token" in data and data["auth_token"] is not None:
+            with self.lock:
+                self.arm_bridge["auth_token"] = str(data["auth_token"]).strip()
+        if "backend" in data and data["backend"] in ("lan", "sim_3d"):
+            with self.lock:
+                self.arm_bridge["backend"] = data["backend"]
+        self._save_arm_bridge_prefs()
+
+        if action == "probe":
+            with self.lock:
+                url = self.arm_bridge["remote_url"]
+                tok = self.arm_bridge["auth_token"]
+            try:
+                now = time.time()
+                st = RemoteArmClient(url, token=tok, timeout=3.0).state()
+            except Exception as err:
+                raise ValueError(f"單節點連線測試失敗（{url}）：{err}") from err
+            snap = st.get("state_snapshot") or {}
+            return {
+                "ok": True,
+                "remote_url": url,
+                "mode": st.get("mode"),
+                "executor_online": bool(st.get("executor_online")),
+                "clock_skew_sec": round(float(st.get("server_time", now)) - now, 3),
+                "state": snap.get("state"),
+                "phase": snap.get("phase"),
+                "held_object": snap.get("held_object"),
+            }
+
+        if action == "set_linkage":
+            enabled = data.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError("enabled 須為布林值")
+            with self.arm_operation:
+                with self.lock:
+                    backend = self.arm_bridge["backend"]
+                    url = self.arm_bridge["remote_url"]
+                    tok = self.arm_bridge["auth_token"]
+                if enabled:
+                    other = "arm_sim" if backend == "lan" else "arm_lan"
+                    target = "arm_lan" if backend == "lan" else "arm_sim"
+                    rep = self.report()["nodes"]
+                    if rep[other]["managed"]:
+                        self.control(other, "stop", None)
+                        end_t = time.monotonic() + 4.0
+                        while NODES[other] in self.get_node_names() and time.monotonic() < end_t:
+                            time.sleep(0.1)
+                    elif rep[other]["online"]:
+                        raise ValueError(f"請先於原終端停止 {NODES[other]}，避免兩個手臂節點衝突")
+
+                    # Ensure state node tracks arm v1 milestones into SQLite
+                    rep = self.report()["nodes"]
+                    st_node = rep["state"]
+                    if st_node["managed"] and self.modes.get("state") != "arm_simulation":
+                        self.control("state", "stop", None)
+                        end_t = time.monotonic() + 5.0
+                        while NODES["state"] in self.get_node_names() and time.monotonic() < end_t:
+                            time.sleep(0.1)
+                        self.control("state", "start", "arm_simulation")
+                    elif not st_node["online"] and not st_node["managed"]:
+                        self.control("state", "start", "arm_simulation")
+
+                    rep = self.report()["nodes"]
+                    need_restart = (
+                        target == "arm_lan"
+                        and rep["arm_lan"]["managed"]
+                        and (self.arm_bridge["active_url"] != url or self.arm_bridge["active_token"] != tok)
+                    )
+                    if need_restart:
+                        self.control("arm_lan", "stop", None)
+                        end_t = time.monotonic() + 4.0
+                        while NODES["arm_lan"] in self.get_node_names() and time.monotonic() < end_t:
+                            time.sleep(0.1)
+                        rep = self.report()["nodes"]
+
+                    if not rep[target]["online"] and not rep[target]["managed"]:
+                        self.control(target, "start", "arm_simulation")
+
+                    with self.lock:
+                        self.arm_bridge["enabled"] = True
+                    self._set_chat_arm_enabled(True)
+                else:
+                    with self.lock:
+                        self.arm_bridge["enabled"] = False
+                    self._set_chat_arm_enabled(False)
+                    rep = self.report()["nodes"]
+                    for k in ("arm_lan", "arm_sim"):
+                        if rep[k]["managed"]:
+                            self.control(k, "stop", None)
+                    rep = self.report()["nodes"]
+                    if rep["state"]["managed"] and self.modes.get("state") == "arm_simulation":
+                        self.control("state", "stop", None)
+                        end_t = time.monotonic() + 5.0
+                        while NODES["state"] in self.get_node_names() and time.monotonic() < end_t:
+                            time.sleep(0.1)
+                        self.control("state", "start", "normal")
+                return self.arm_bridge_status()
+
+        if action == "arm_control":
+            cmd = data.get("command", "")
+            if cmd == "home":
+                payload = build_command("home")
+                self.arm_cmd_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+            elif cmd in ("stop", "resume", "abort", "reset_fault", "reset_stop", "emergency_stop"):
+                payload = build_control(cmd)
+                self.arm_ctrl_pub.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+            else:
+                raise ValueError("不支援的手臂控制指令")
+            return {"ok": True, "command": cmd}
+
+        raise ValueError("未知機械手臂串聯操作")
+
     def roslog(self, msg):
         for key, name in NODES.items():
             if msg.name == name:
@@ -217,7 +426,7 @@ class Console(Node):
                         results=list(self.events), admin=self.get_name(), logs=str(self.directory), chat_port=self.chat_port,
                         speaker=dict(config=self.speaker_config.copy(), observation=self.identity.snapshot(diagnostic=True),
                                      source=self.speaker_source, last_scored=self.identity.last_scored()),
-                        arm_port=self.arm_port)
+                        arm_port=self.arm_port, arm_bridge=self.arm_bridge_status())
 
     def capture(self, key, process):
         with process.stdout:
@@ -239,6 +448,7 @@ class Console(Node):
             raise ValueError("use_speaker_identity 必須為布林值")
         if not isinstance(accept_legacy, bool):
             raise ValueError("accept_legacy 必須為布林值")
+        sync_chat_arm = None
         with self.lock:
             proc = self.children.get(key)
             if action == "stop":
@@ -254,63 +464,100 @@ class Console(Node):
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait()
-                return
-            if (proc and proc.poll() is None) or NODES[key] in self.get_node_names():
-                raise ValueError("節點已啟動")
-            if key in ('voice_detect', 'mock_speaker'):
-                other = 'mock_speaker' if key == 'voice_detect' else 'voice_detect'
-                child = self.children.get(other)
-                if (child and child.poll() is None) or NODES[other] in self.get_node_names():
-                    raise ValueError('請先停止另一個聲紋節點，再切換辨識來源')
-            if key in ("agent", "chat"):
-                other = "chat" if key == "agent" else "agent"
-                other_proc = self.children.get(other)
-                if other_proc and other_proc.poll() is None:
-                    self.control(other, "stop", None)
-                elif NODES[other] in self.get_node_names():
-                    raise ValueError("請先在原終端停止另一個 Agent，再切換版本")
-            exe = Path(get_package_prefix("project_a_llm")) / "lib/project_a_llm" / key
-            args = [str(exe)]
-            if key == 'voice_detect':
-                args = voice_detect_command()
-            if key == "arm_sim":
-                args += ["--ros-args", "-p", f"port:={self.arm_port}",
-                         "-p", "accept_legacy:=" + str(accept_legacy).lower()]
-                self.modes[key] = "legacy" if accept_legacy else "isolated"
-            if key == "chat":
-                source = self.speaker_source
-                if use_speaker_identity is not None:
-                    source = 'auto' if use_speaker_identity else 'manual'
-                args += ["--ros-args", "-p", f"port:={self.chat_port}",
-                         "-p", "use_speaker_identity:=" + str(source != 'manual').lower(),
-                         '-p', 'speaker_source:=' + source]
-                self.speaker_source = source
-                self.modes[key] = 'manual' if source == 'manual' else 'speaker'
-            if key == "mock_speaker":
-                args += ["--ros-args"]
-                for name, value in self.speaker_config.items():
-                    args += ["-p", name + ":=" + json.dumps(value, ensure_ascii=False)]
-            if key == "state":
-                if mode not in ("simulation", "normal", "arm_simulation"):
-                    raise ValueError("請選擇運行模式")
-                args += ["--ros-args", "-p", "simulate_motion:=" + str(mode == "simulation").lower()]
-                args += ['-p', 'arm_tracking:=' + str(mode == 'arm_simulation').lower()]
-                self.modes[key] = mode
-            env = dict(os.environ, PYTHONUNBUFFERED="1")
-            if key == "microphone":
-                env.setdefault("PROJECT_A_ASR_PYTHON",
-                               "/home/ktliu/MakeNTU/emotion_robot_controller/voice_stt_remote/"
-                               "windows_desktop_server_bundle/.venv/bin/python")
-                if not os.access(env["PROJECT_A_ASR_PYTHON"], os.X_OK):
-                    raise ValueError("請在啟動 admin 前設定 PROJECT_A_ASR_PYTHON")
-                args += ["--ros-args", "-p", "web_control:=true"]
-                self.mic = {"phase": "loading", "text": ""}
-            proc = subprocess.Popen(args, stdin=subprocess.PIPE if key == "microphone" else None,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                    text=True, errors="replace", env=env)
-            self.children[key] = proc
-            self.logs[key].info("START pid=%s", proc.pid)
-            threading.Thread(target=self.capture, args=(key, proc), daemon=True).start()
+                if key in ("arm_sim", "arm_lan") and not self._any_arm_online_locked():
+                    self.arm_bridge["enabled"] = False
+                    sync_chat_arm = False
+                if sync_chat_arm is None:
+                    return
+            else:
+                if (proc and proc.poll() is None) or NODES[key] in self.get_node_names():
+                    raise ValueError("節點已啟動")
+                if key in ('voice_detect', 'mock_speaker'):
+                    other = 'mock_speaker' if key == 'voice_detect' else 'voice_detect'
+                    child = self.children.get(other)
+                    if (child and child.poll() is None) or NODES[other] in self.get_node_names():
+                        raise ValueError('請先停止另一個聲紋節點，再切換辨識來源')
+                if key in ('arm_sim', 'arm_lan'):
+                    other_arm = 'arm_lan' if key == 'arm_sim' else 'arm_sim'
+                    child_arm = self.children.get(other_arm)
+                    if (child_arm and child_arm.poll() is None) or NODES[other_arm] in self.get_node_names():
+                        raise ValueError('請先停止另一個手臂節點（3D 模擬與跨機橋接不可同時開啟）')
+                if key in ("agent", "chat"):
+                    other = "chat" if key == "agent" else "agent"
+                    other_proc = self.children.get(other)
+                    if other_proc and other_proc.poll() is None:
+                        self.control(other, "stop", None)
+                    elif NODES[other] in self.get_node_names():
+                        raise ValueError("請先在原終端停止另一個 Agent，再切換版本")
+                exe = Path(get_package_prefix("project_a_llm")) / "lib/project_a_llm" / key
+                args = [str(exe)]
+                if key == 'voice_detect':
+                    args = voice_detect_command()
+                if key == "arm_lan":
+                    lan_exe = Path(get_package_prefix("project_a_arm_node")) / "lib/project_a_arm_node/lan_client"
+                    args = [
+                        str(lan_exe),
+                        "--ros-args",
+                        "-p", f"remote_url:={self.arm_bridge['remote_url']}",
+                        "-p", f"auth_token:={self.arm_bridge['auth_token']}",
+                    ]
+                    self.arm_bridge["active_url"] = self.arm_bridge["remote_url"]
+                    self.arm_bridge["active_token"] = self.arm_bridge["auth_token"]
+                    self.arm_bridge["backend"] = "lan"
+                    self.arm_bridge["enabled"] = True
+                    self.modes[key] = self.arm_bridge["remote_url"]
+                    sync_chat_arm = True
+                if key == "arm_sim":
+                    args += ["--ros-args", "-p", f"port:={self.arm_port}",
+                             "-p", "accept_legacy:=" + str(accept_legacy).lower()]
+                    self.arm_bridge["backend"] = "sim_3d"
+                    self.arm_bridge["enabled"] = True
+                    self.modes[key] = "legacy" if accept_legacy else "isolated"
+                    sync_chat_arm = True
+                if key == "chat":
+                    source = self.speaker_source
+                    if use_speaker_identity is not None:
+                        source = 'auto' if use_speaker_identity else 'manual'
+                    arm_on = bool(
+                        self.arm_bridge["enabled"]
+                        or mode == "arm_simulation"
+                        or self._any_arm_online_locked()
+                    )
+                    if arm_on:
+                        self.arm_bridge["enabled"] = True
+                    args += ["--ros-args", "-p", f"port:={self.chat_port}",
+                             "-p", "use_speaker_identity:=" + str(source != 'manual').lower(),
+                             '-p', 'speaker_source:=' + source,
+                             '-p', 'arm_enabled:=' + str(arm_on).lower()]
+                    self.speaker_source = source
+                    self.modes[key] = 'manual' if source == 'manual' else 'speaker'
+                if key == "mock_speaker":
+                    args += ["--ros-args"]
+                    for name, value in self.speaker_config.items():
+                        args += ["-p", name + ":=" + json.dumps(value, ensure_ascii=False)]
+                if key == "state":
+                    if mode not in ("simulation", "normal", "arm_simulation"):
+                        raise ValueError("請選擇運行模式")
+                    args += ["--ros-args", "-p", "simulate_motion:=" + str(mode == "simulation").lower()]
+                    args += ['-p', 'arm_tracking:=' + str(mode == 'arm_simulation').lower()]
+                    self.modes[key] = mode
+                env = dict(os.environ, PYTHONUNBUFFERED="1")
+                if key == "microphone":
+                    env.setdefault("PROJECT_A_ASR_PYTHON",
+                                   "/home/ktliu/MakeNTU/emotion_robot_controller/voice_stt_remote/"
+                                   "windows_desktop_server_bundle/.venv/bin/python")
+                    if not os.access(env["PROJECT_A_ASR_PYTHON"], os.X_OK):
+                        raise ValueError("請在啟動 admin 前設定 PROJECT_A_ASR_PYTHON")
+                    args += ["--ros-args", "-p", "web_control:=true"]
+                    self.mic = {"phase": "loading", "text": ""}
+                proc = subprocess.Popen(args, stdin=subprocess.PIPE if key == "microphone" else None,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, errors="replace", env=env)
+                self.children[key] = proc
+                self.logs[key].info("START pid=%s", proc.pid)
+                threading.Thread(target=self.capture, args=(key, proc), daemon=True).start()
+        if sync_chat_arm is not None:
+            self._set_chat_arm_enabled(sync_chat_arm)
 
     def record(self, data):
         user = data.get("user_id", "")
@@ -450,6 +697,8 @@ def serve(node):
                         return self.respond(200, {"ok": True})
                     if path == "/api/send":
                         return self.respond(200, node.send(data))
+                    if path == "/api/arm-bridge":
+                        return self.respond(200, node.handle_arm_bridge(data))
                     if path == "/api/tts":
                         out = node.handle_tts(data)
                         if isinstance(out, bytes):
@@ -459,6 +708,8 @@ def serve(node):
                     return self.respond(200, html_path.read_bytes(), "text/html; charset=utf-8")
                 elif path == "/api/state":
                     return self.respond(200, node.report())
+                elif path == "/api/arm-bridge":
+                    return self.respond(200, node.arm_bridge_status())
                 elif path == '/api/tts':
                     return self.respond(200, node.tts_status())
                 elif path == '/api/voice-detect':

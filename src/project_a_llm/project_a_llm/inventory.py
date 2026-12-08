@@ -89,16 +89,74 @@ def storage_command(text):
                 name = _clean_item_phrase(match["item"])
                 return dict(action="set_home", item=name, location=lookup_scope(match[2]),
                             person="@me" if "我的" in phrase else "")
-        if re.fullmatch(r"(請)?(幫我)?(清理|整理|清空)(我的)?(工作[台檯])?桌面(上的東西|物品)?", phrase):
+        if re.fullmatch(
+            r"(?:請)?(?:幫我)?(?:(?:清理|整理|清空|回收)(?:我的)?(?:工作區|(?:工作[台檯])?桌面)(?:上的東西|的東西|物品)?|"
+            r"(?:把|將)(?:我的)?(?:工作區|(?:工作[台檯])?桌面)(?:上的|裡的|的)?(?:東西|物品)(?:全部|都|通通)?(?:收回(?:去)?|收起來|放回原位|歸位))",
+            phrase,
+        ):
             return dict(action="tidy", item="", location="", person="@me" if "我的" in phrase else "")
+        grab_match = (
+            re.fullmatch(
+                r"(?:請)?(?:幫我)?(?:先)?(?:只|單獨)?(?:從" + STORAGE_PATTERN + r")?(?:把|將)(?P<item>[^，。？！?]+?)(?:夾起來就好|夾起來先不要放(?:下)?|夾起來不要放(?:下)?|只夾起來)",
+                phrase,
+            )
+            or re.fullmatch(
+                r"(?:請)?(?:幫我)?(?:只|單獨)(?:從" + STORAGE_PATTERN + r")?(?:夾取|夾起)(?P<item>[^，。？！?]+)",
+                phrase,
+            )
+        )
+        if grab_match:
+            return dict(
+                action="grab",
+                item=_clean_item_phrase(grab_match["item"]),
+                location="",
+                person="@me" if "我的" in phrase else "",
+            )
         match = re.fullmatch(item + r"(?:拿去|拿到|放到|放在|放回|放進|放|搬到|移到|送到|送去|擺在|擺到|交到)" + location, phrase)
         if match:
             return dict(action="place", item=_clean_item_phrase(match["item"]),
                         location=lookup_scope(match[2]), person="@me" if "我的" in phrase else "")
-        match = re.fullmatch(item + r"(?:歸位|放回原位|放回原處)", phrase)
+        match = re.fullmatch(item + r"(?:歸位|放回原位|放回原處|收回去|收起來)", phrase)
         if match:
             return dict(action="restore", item=_clean_item_phrase(match["item"]),
                         location="", person="@me" if "我的" in phrase else "")
+    return None
+
+
+def robot_control_command(text):
+    """Recognize direct robot posture & pause/resume/abort commands deterministically."""
+    phrase = re.sub(r"\s+", "", traditional(text)).rstrip("。！!.")
+    if not phrase or re.search(r"如果|假設|是否|可以嗎|怎麼|如何|為什麼|[？?]", phrase):
+        return None
+    if re.search(r"語音|麥克風|朗讀|播報|對話|會話", phrase) or phrase == "任務結束":
+        return None
+    low = phrase.lower()
+    if low in ("stop", "pause") or re.fullmatch(
+        r"(?:請)?(?:幫我)?(?:把|讓)?(?:機械)?(?:手臂)?(?:緊急停止|緊急暫停|先?暫停(?:一下|動作|搬運|任務|工作)?|先?停下來|先?停一下|停住)",
+        phrase,
+    ):
+        return dict(action="stop", item="", location="", person="")
+    if low == "resume" or re.fullmatch(
+        r"(?:請)?(?:幫我)?(?:讓)?(?:機械)?(?:手臂)?(?:繼續(?:執行|搬運|動作|任務|工作)?|恢復(?:執行|搬運|動作|任務|工作)|續跑)",
+        phrase,
+    ):
+        return dict(action="resume", item="", location="", person="")
+    if low == "abort" or re.fullmatch(
+        r"(?:請)?(?:幫我)?(?:讓)?(?:機械)?(?:手臂)?(?:放棄(?:目前|當前)?(?:任務|搬運|動作)?(?:並?放回(?:去|原位)?)?|"
+        r"(?:取消|中止)(?:目前|當前)?(?:任務|搬運|動作)(?:並?放回(?:去|原位)?)?|不要搬了(?:並)?放回(?:去|原位)?)",
+        phrase,
+    ):
+        return dict(action="abort", item="", location="", person="")
+    if low == "home" or re.fullmatch(
+        r"(?:請)?(?:幫我)?(?:(?:讓|把)?(?:機械)?手臂(?:回(?:到)?(?:待命點|待命位置|待命姿態|原點|初始位置)|待命)|回(?:到)?待命點)",
+        phrase,
+    ):
+        return dict(action="home", item="", location="", person="")
+    if re.fullmatch(
+        r"(?:請)?(?:幫我)?(?:解除|重設|清除)(?:機械)?(?:手臂)?(?:的)?(?:故障|錯誤)(?:鎖定)?",
+        phrase,
+    ):
+        return dict(action="reset_fault", item="", location="", person="")
     return None
 
 
@@ -230,7 +288,7 @@ def execute(db, command, text, actor):
     command = {**command, **{key: traditional(command[key]) for key in ("item", "location", "person")}}
     action = command["action"]
     item, location, person = (command[key].strip() for key in ("item", "location", "person"))
-    if action not in (*ACTIONS, "pick") or action == "clarify":
+    if action not in (*ACTIONS, "pick", "grab") or action == "clarify":
         raise ValueError("請明確指定一項查詢或位置更新。")
     scope = lookup_scope(location)
     mentions = {lookup_scope(word) for word in re.findall(LOCATION_PATTERN, text, re.I)} if location else set()
@@ -241,7 +299,7 @@ def execute(db, command, text, actor):
             raise ValueError("請確認要查詢的位置。")
     location_confirmed = (not location or location in text or
                           scope in (*STORAGE_ZONES, *VALID_LOCATIONS) and scope in mentions)
-    item_list = split_items(item) if action in ("pick", "place", "restore", "objects") else ([item] if item else [])
+    item_list = split_items(item) if action in ("pick", "grab", "place", "restore", "objects") else ([item] if item else [])
     if (item_list and any(part not in text for part in item_list)) or (action != "objects" and not location_confirmed):
         raise ValueError("無法從原句確認物品或位置。")
     if person == "@me":
@@ -262,7 +320,7 @@ def execute(db, command, text, actor):
             raise ValueError("變更規則請明確指定，例如：把立可帶的預設位置改為 B3。")
     if action in ("move", "set_home") and (not item or not location):
         raise ValueError("更新需要物品名稱或 ID，以及新位置。")
-    if action in ("move", "set_home", "restore", "tidy", "place", "pick"):
+    if action in ("move", "set_home", "restore", "tidy", "place", "pick", "grab"):
         if actor == RETIRED_USER_ID:
             raise ValueError("此使用者已移除，請改用目前登記的身分。")
         db.execute("BEGIN IMMEDIATE")
@@ -312,20 +370,38 @@ def execute(db, command, text, actor):
             raise ValueError("此儲位已指定給其他物品。")
         db.execute("UPDATE objects SET home_location=? WHERE object_id=?", (target, objects[0]["object_id"]))
         return dict(object_id=objects[0]["object_id"], home_location=target, location=objects[0]["location"])
-    if action in ("restore", "tidy", "place", "pick"):
+    if action in ("restore", "tidy", "place", "pick", "grab"):
         if location and action != "place":
-            raise ValueError("歸位目的地由已登記的預設位置決定。")
+            raise ValueError("歸位或夾取的目的地由系統決定。")
+        if action == "place" and not item_list:
+            # Allow placing the object currently held in the gripper ("放到左交付區")
+            held_rows = rows(db.execute("SELECT * FROM objects WHERE location='GRIPPER' ORDER BY object_id"))
+            if len(held_rows) == 1:
+                objects = held_rows
+                item_list = [held_rows[0]["object_id"]]
         expected_count = max(1, len(item_list))
-        if action == "pick" and (not item_list or len(objects) != expected_count):
+        if action in ("pick", "grab") and (not item_list or len(objects) != expected_count):
             return {"clarification": "請指定唯一的物品名稱或編號。"}
-        if action in ("place", "restore", "pick") and (not item_list or len(objects) != expected_count):
-            raise ValueError("請說明要歸位的物品名稱或編號。")
+        if action == "grab" and len(objects) != 1:
+            return {"clarification": "單獨夾取（pick）一次僅能夾取一件物品。"}
+        if action in ("place", "restore", "pick", "grab") and (not item_list or len(objects) != expected_count):
+            raise ValueError("請說明唯一的物品名稱或編號。")
         tasks = []
         store_ids = []
         for obj in objects:
             if action == "tidy" and obj["location"] != WORKTOP:
                 continue
             home = obj["home_location"]
+            if action == "grab":
+                if obj["location"].strip().upper() in ("", "UNKNOWN", "未知"):
+                    return {"clarification": "物品位置未知，請先確認位置。"}
+                if obj["location"] == "GRIPPER":
+                    continue
+                if obj["location"] not in PICK_ALLOWED_LOCATIONS:
+                    raise ValueError(f"{obj['name']} 目前在 {obj['location']}，單獨夾取（pick）僅限收納格 A1–A4、B1–B4。")
+                tasks.append(dict(command="pick", object_id=obj["object_id"],
+                                  source_location=obj["location"], target_location="GRIPPER"))
+                continue
             if action == "pick":
                 if obj["location"].strip().upper() in ("", "UNKNOWN", "未知"):
                     return {"clarification": "物品位置未知，請先確認位置。"}
@@ -347,6 +423,10 @@ def execute(db, command, text, actor):
                     )
                 if target not in PLACE_ALLOWED_LOCATIONS:
                     raise ValueError("放置目的地僅限工作區（Workbrench）、左交付區（Place_L）或右交付區（Place_R）。")
+                if obj["location"] == "GRIPPER":
+                    tasks.append(dict(command="place", object_id=obj["object_id"],
+                                      source_location="GRIPPER", target_location=target))
+                    continue
             else:
                 if not home:
                     raise ValueError("物品尚未設定預設位置。")
@@ -361,6 +441,10 @@ def execute(db, command, text, actor):
                 target = destination(db, home, obj)
             if obj["location"] != target:
                 if action in ("pick", "place"):
+                    if obj["location"] == "GRIPPER":
+                        tasks.append(dict(command="place", object_id=obj["object_id"],
+                                          source_location="GRIPPER", target_location=target))
+                        continue
                     if obj["location"] == WORKTOP:
                         raise ValueError(
                             f"{obj['name']} 目前已在工作區（回收區），不支援從工作區夾取至其他位置；"

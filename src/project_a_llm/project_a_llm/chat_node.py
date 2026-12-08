@@ -15,11 +15,11 @@ from rclpy.node import Node
 from std_msgs.msg import String
 from workbench_interfaces.srv import Inventory
 
-from project_a_llm.chat_core import Ollama, run_turn
+from project_a_llm.chat_core import Ollama, ROBOT_CONTROL_ACTIONS, run_turn
 from project_a_llm.chat_identity import DEFAULT_ASSISTANT_NAME, correct_self_introduction
 from project_a_llm.chat_voice import VoiceLoop
 from project_a_llm.speaker_identity import DIRECTION_TOPIC, RECOGNITION_TOPIC, IdentityCache, TOPIC
-from project_a_llm.inventory import traditional
+from project_a_llm.inventory import robot_control_command, traditional
 from project_a_llm.workbench_layout import (
     DELIVERY_GROUP, DELIVERY_LOCATIONS, RETIRED_USER_ID, delivery_mentions, lookup_scope, require_delivery_direction,
 )
@@ -42,6 +42,7 @@ class ChatNode(Node):
         self.lock = threading.RLock()
         self.use_speaker_identity = self.declare_parameter("use_speaker_identity", False).value
         self.declare_parameter('speaker_source', 'auto' if self.use_speaker_identity else 'manual')
+        self.declare_parameter('arm_enabled', True)
         self.speaker_identity = IdentityCache()
         self.create_subscription(String, TOPIC, self.receive_identity, 10)
         self.create_subscription(String, RECOGNITION_TOPIC,
@@ -193,11 +194,31 @@ class ChatNode(Node):
             session["phase"] = phases.get(kind, session["phase"])
 
     def query(self, args, actor, text="", turn_id="", emit=None):
+        emit_fn = emit or (lambda *a, **k: None)
+        arm_on = bool(self.get_parameter("arm_enabled").value)
+        action_name = args.get("action", "")
+        if action_name in ROBOT_CONTROL_ACTIONS:
+            if not arm_on:
+                receipt = {
+                    "execution": "arm_disabled",
+                    "action": action_name,
+                    "physical_completion": False,
+                    "message": "目前機械手臂串聯尚未開啟（預設關閉），未執行機械手臂指令。請先於主控台確認單節點連線後開啟「機械手臂串聯」。",
+                }
+                emit_fn("action_result", action=action_name, result=receipt)
+                return receipt
+            if action_name == "home":
+                receipt = self.arm_v1.execute([{"command": "home"}], actor, turn_id, emit_fn)
+            else:
+                receipt = self.arm_v1.execute_control(action_name, actor, turn_id, emit_fn)
+            emit_fn("action_result", action=action_name, result=receipt)
+            return receipt
+
         req = Inventory.Request()
         for key, value in args.items():
             setattr(req, key, value)
         req.user_id = actor
-        if req.action in ("pick", "place", "move", "objects"):
+        if req.action in ("pick", "grab", "place", "move", "objects"):
             scope = lookup_scope(traditional(req.location))
             utterance = traditional(text)
             if req.action in ("pick", "place", "move"):
@@ -214,7 +235,7 @@ class ChatNode(Node):
         if req.action == "move":
             if not any(word in text for word in ("登記", "記錄", "紀錄")):
                 raise ValueError("move 只用於位置登記；實際搬運請使用 place")
-        if req.action == "pick":
+        if req.action in ("pick", "grab"):
             req.text = "我 拿取 " + args["item"] + " " + args["person"]
         if not self.inventory.wait_for_service(timeout_sec=2):
             raise RuntimeError("Inventory Service 尚未啟動")
@@ -228,14 +249,46 @@ class ChatNode(Node):
         if not response.ok:
             raise RuntimeError(response.error)
         data = json.loads(response.result_json)
-        if req.action in ("pick", "place", "restore", "tidy", "set_home", "move"):
+        if req.action in ("pick", "grab", "place", "restore", "tidy", "set_home", "move"):
+            if req.action in ("pick", "grab", "place", "restore", "tidy") and not arm_on and not data.get("simulated"):
+                receipt = {
+                    **data,
+                    "execution": "arm_disabled",
+                    "physical_completion": False,
+                    "message": "目前機械手臂串聯尚未開啟（預設關閉），未派送機械手臂搬運指令。請先於主控台確認單節點連線後開啟「機械手臂串聯」。",
+                }
+                emit_fn("action_result", action=req.action, result=receipt)
+                return receipt
             from project_a_llm.chat_actions import finish_action
             return finish_action(args, actor, turn_id, data,
                 lambda task: self.arm.publish(String(data=json.dumps(task, ensure_ascii=False))),
-                emit or (lambda *a, **k: None), self.arm_v1.execute)
+                emit_fn, self.arm_v1.execute)
         snapshot = self.arm_v1.snapshot()
-        return {**data, 'arm': {key: snapshot.get(key) for key in (
-            'online', 'state', 'phase', 'held_object', 'active_request_id', 'progress', 'error')}}
+        return {**data, 'arm': {'arm_enabled': arm_on, **{key: snapshot.get(key) for key in (
+            'online', 'state', 'phase', 'held_object', 'active_request_id', 'progress', 'error')}}}
+
+    def direct_arm_control(self, sid, command):
+        """Out-of-band arm control (stop / resume / abort / reset_fault) even while a turn is moving the arm."""
+        if command not in ("stop", "resume", "abort", "reset_fault"):
+            raise ValueError("不支援的即時手臂控制指令")
+        if not bool(self.get_parameter("arm_enabled").value):
+            raise ValueError("目前機械手臂串聯尚未開啟，請先從主控台啟用")
+        with self.lock:
+            session = self.sessions[sid]
+            actor = session.get("actor", "")
+            session["seq"] += 1
+            tid = f"ctrl-{session['seq']}"
+        def emit_ctrl(kind, **fields):
+            with self.lock:
+                sess = self.sessions.get(sid)
+                if not sess:
+                    return
+                sess["seq"] += 1
+                ev = dict(seq=sess["seq"], timestamp=time.time(), session_id=sid, turn_id=tid, kind=kind, **fields)
+                sess["events"].append(ev)
+                if rclpy.ok():
+                    self.trace.publish(String(data=json.dumps(ev, ensure_ascii=False)))
+        return self.arm_v1.execute_control(command, actor, tid, emit_ctrl)
 
     def submit(self, sid, text, think, from_voice=False, event_id=None, legacy=False, speech_ended_at=None):
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
@@ -244,10 +297,26 @@ class ChatNode(Node):
             raise ValueError("think 必須為布林值")
         if not from_voice and self.voice.status["active"]:
             raise ValueError("語音對話進行中；請先停止語音再輸入文字")
+        urgent_ctrl = robot_control_command(text.strip())
         voice_name = self.voice.snapshot(sid).get("wake_name") if from_voice else None
         with self.lock:
             session = self.sessions[sid]
             if not self.capacity.acquire(blocking=False):
+                # Allow urgent stop / resume / abort while an active turn is waiting on the robot arm!
+                if (
+                    urgent_ctrl
+                    and urgent_ctrl["action"] in ("stop", "resume", "abort")
+                    and bool(self.get_parameter("arm_enabled").value)
+                    and self.arm_v1.has_active_task()
+                ):
+                    ctrl_action = urgent_ctrl["action"]
+                    tid = str(uuid.uuid4())
+                    threading.Thread(
+                        target=self.direct_arm_control,
+                        args=(sid, ctrl_action),
+                        daemon=True,
+                    ).start()
+                    return tid
                 raise ValueError("模型正在處理上一輪，請等待完成")
             tid = str(uuid.uuid4())
             session["busy"] = True
@@ -397,6 +466,8 @@ class ChatNode(Node):
 
     def snapshot(self, sid):
         voice = self.voice.snapshot(sid)
+        arm_snap = self.arm_v1.snapshot()
+        arm_on = bool(self.get_parameter("arm_enabled").value)
         with self.lock:
             session = self.sessions[sid]
             turns = [{**turn, "content": correct_self_introduction(turn["content"], turn["assistant_name"])}
@@ -408,6 +479,9 @@ class ChatNode(Node):
                 speaker_diagnostics=self.speaker_identity.snapshot(source='voice_detect', diagnostic=True),
                 identity_source='manual_override' if session['bypass_speaker_identity'] else
                     'speaker' if self.get_parameter('speaker_source').value != 'manual' else 'manual',
+                arm_enabled=arm_on,
+                arm={key: arm_snap.get(key) for key in (
+                    'online', 'state', 'phase', 'held_object', 'active_request_id', 'progress', 'error', 'simulated', 'physical_driver')},
                 busy=session["busy"], phase=session["phase"], turns=turns,
                 events=list(session["events"]), service_ready=self.inventory.service_is_ready(), voice=voice))
 
@@ -472,6 +546,11 @@ def make_server(node):
                 if self.path == '/api/identity':
                     return self.respond(200, node.set_identity_override(data['session_id'],
                         data.get('bypass_speaker_identity'), data.get('user_id', '')))
+                if self.path == '/api/arm-control':
+                    sid = data['session_id']
+                    if sid not in node.sessions:
+                        raise ValueError('會話不存在')
+                    return self.respond(200, node.direct_arm_control(sid, data.get('command', '')))
                 if self.path == '/api/tts':
                     from project_a_llm.jarvis_tts import DEFAULT_TTS_SETTINGS, save_tts_settings
                     action = data.get('action', 'save')

@@ -90,7 +90,7 @@ class StateNode(Node):
     def handle_request(self, req, res):
         try:
             command = {key: getattr(req, key) for key in ("action", "item", "location", "person")}
-            if self.tracker and self.tracker.busy() and req.action in ('pick', 'place', 'restore', 'tidy', 'move', 'set_home'):
+            if self.tracker and self.tracker.busy() and req.action in ('pick', 'grab', 'place', 'restore', 'tidy', 'move', 'set_home'):
                 raise ValueError('手臂正在執行，請等待完成回報；目前僅可查詢。')
             with self.db:
                 data = execute(self.db, command, req.text, req.user_id)

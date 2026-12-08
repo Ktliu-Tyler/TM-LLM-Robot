@@ -1,8 +1,8 @@
-# 語音／LLM、3D 手臂與資料庫連動
+# 語音／LLM、機械手臂（跨機／3D 模擬）與資料庫連動
 
-更新於 2026-12-01。這是目前模擬實作；沿用 [ARM_API_V1.md](ARM_API_V1.md)，不控制實體手臂。
+更新於 2026-12-08。沿用新版 [ARM_API_V1.md](ARM_API_V1.md) 與 [CROSS_DEVICE_ARM_API.md](CROSS_DEVICE_ARM_API.md) 契約，同時支援**跨裝置機械手臂節點（`project_a_arm_node` HTTP+SSE 區網橋接）**與**本機 3D 模擬手臂（`arm_sim`）**。
 
-## 啟動與操作
+## 啟動與主控台串聯開關（預設關閉）
 
 在 Ubuntu-D 執行：
 
@@ -14,7 +14,16 @@ source install/setup.bash
 python3 scripts/chat_demo.py
 ```
 
-開啟 http://localhost:8765。demo 現在會自動啟動 state（3D 連動）、arm_sim、chat，使用資料庫副本及隔離 domain 88。舊程序必須先結束再重開。若自行啟動主控台，先選「3D 手臂連動」啟動 state，再啟動 3D 手臂與 Jarvis；不必勾舊命令轉接。state 手動等效參數為 `--ros-args -p arm_tracking:=true -p simulate_motion:=false`。
+開啟 http://localhost:8765。`chat_demo.py` 與主控台現在**預設關閉機械手臂串聯（`arm_enabled=false`）**，先啟動 `state`（一般模式）與 `chat`（使用臨時資料庫副本與隔離 domain 88）：
+
+1. **串聯關閉時（預設）**：資料庫查詢（`objects`、`users`、`status`）與預設位置修改（`set_home`）皆可正常對話；任何搬運或手臂控制請求會回傳 `execution=arm_disabled` 並明確告知尚未開啟串聯，絕不誤發 `/project_a/arm/v1/*` 或假裝已搬運。
+2. **先測單節點連線**：於主控台「機械手臂串聯與跨機控制」填入遠端 `http://<TM5_IP>:8769`（及選用 `X-Arm-Token`），按 **「🔍 測試單節點連線」** 檢查遠端 `/api/arm/v1/state`。
+3. **開啟機械手臂串聯**：選「跨機機械手臂節點」或「本機 3D 模擬手臂」，按 **「⚡ 開啟機械手臂串聯」**。主控台會自動互斥管理 `arm_lan`／`arm_sim`、將 `state` 切換至 `arm_tracking:=true` 回執追蹤模式，並動態熱更新 `workbench_chat` 的 `arm_enabled=true`（若想在啟動 demo 時直接開啟 3D 模擬，可設 `PROJECT_A_AUTO_ENABLE_ARM=1`）。
+4. **連續對話支援之完整手臂指令**：
+   - `handover`（`workbench_action: pick/place`）：從 `A1–A4`、`B1–B4` 相機確認取物並放至 `Workbrench`、`Place_L` 或 `Place_R`（相機確認無物回 `OBJECT_NOT_FOUND` 並將 SQLite 標為 `UNKNOWN`）。
+   - 單獨 `pick` + `place`（`workbench_action: grab` → `place`）：例如「幫我把我的筆夾起來就好」（更新為 `GRIPPER`）→「把我的筆放到左交付區」。
+   - `store`（`workbench_action: tidy/restore`）：例如「把工作區的東西全部收回去」、「清理桌面」、「把筆收回去」，由手臂相機掃描 `Workbrench`、回報空桌面或未登記物品，並依即時同步之 SQLite 最新 `home_location` 逐件歸位。
+   - `robot_control`（`home`、`stop`、`resume`、`abort`、`reset_fault`）：支援口語／文字（「讓手臂回待命點」、「手臂暫停」、「讓手臂繼續執行」、「放棄任務並放回去」）與主控台／對話頁快捷按鈕；搬運等待期間下達 `stop`／`resume`／`abort` 會走即時旁路立即送出。
 
 選擇使用者，先文字測試「幫我把我的筆拿到工作檯桌面」，觀察辨識、取物、移動、放置與退回。再用 Jarvis 原本的連續語音操作，ASR 產生的文字會走同一個執行流程。聲紋身分模式也沿用原本逐輪身分解析。
 
@@ -98,14 +107,15 @@ Chat action_result／模型工具結果為原 tasks，加 `execution=simulated_c
 - 三秒未收到手臂心跳或 boot_id 改變，活動任務標 uncertain，相關物品記 UNKNOWN。state 自己重啟也將未結案任務標 UNKNOWN，不重新執行。
 - Chat 失聯／等待逾時會送 cancel，但不把送出 cancel 當作已停止；先看 3D 狀態。DB 回報遺失不盲目重送搬運。
 - UNKNOWN／GRIPPER 是物品目前位置標記，不是可搬入的儲位，不新增為 home_location。故障需先人工確認；持物先在 3D 頁解除鎖定後用 place 放到已知儲位。UNKNOWN 確認位置後用明確「登記位置」修正，空夾爪且閒置時重新載入工作台快照。
-- 此追蹤器只接受 simulated=true。實機接入需另行設計視覺證據、持物可靠性與恢復協議，不能把本模擬真值直接視為實體證據。
+- `arm_tracking.py` 同時支援模擬回執（`simulated=true, physical_completion=false`）與跨機實機回執（`simulated=false, physical_completion=true`）；Chat 依 `physical_completion` 誠實區分實體完成與模擬執行前綴。
 
 ## 驗證入口
 
 下方標日期的舊制驗收保留當時的配置。現行位置和示範物品見[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)與[預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。
 
 ```bash
-python3 -m pytest src/project_a_llm/test/test_arm_sim.py src/project_a_llm/test/test_arm_tracking.py src/project_a_llm/test/test_chat_core.py src/project_a_llm/test/test_chat_actions.py -q
+python3 -m pytest src/project_a_llm/test/test_llm_robot_integration.py src/project_a_arm_node/test/test_arm_node_unit.py src/project_a_llm/test/test_arm_sim.py src/project_a_llm/test/test_arm_tracking.py src/project_a_llm/test/test_chat_core.py src/project_a_llm/test/test_chat_actions.py -q
+python3 src/project_a_llm/test/console_arm_linkage_live_smoke.py
 python3 src/project_a_llm/test/arm_chat_live_smoke.py
 PROJECT_A_TEST_ARM=1 python3 src/project_a_llm/test/jarvis_live_smoke.py
 ```
