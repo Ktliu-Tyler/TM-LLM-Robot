@@ -1,6 +1,6 @@
 string action
 string item
-# Storage locations are A/B/C. 交付區 groups delivery locations for queries only.
+# Exact IDs: A1-A4, B1-B4, Workbrench, Place_L, Place_R. A/B and 交付區 are query groups.
 string location
 string person
 string text

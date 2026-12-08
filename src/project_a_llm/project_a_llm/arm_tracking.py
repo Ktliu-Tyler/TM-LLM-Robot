@@ -1,94 +1,307 @@
-"""Durable simulated-arm receipts; only confirmed milestones change inventory."""
+"""Durable arm receipts for both simulated and cross-device physical arms."""
 import json
+
+from project_a_arm_node.protocol import VALID_LOCATIONS, WORKTOP
 
 
 class ArmTracking:
     def __init__(self, db):
         self.db = db
         with db:
-            db.execute('CREATE TABLE IF NOT EXISTS arm_receipts (boot TEXT, request_id TEXT, request TEXT, seq INTEGER, location TEXT, terminal INTEGER, receipt TEXT, PRIMARY KEY(boot,request_id))')
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS arm_receipts ("
+                "boot TEXT, request_id TEXT, request TEXT, seq INTEGER, "
+                "location TEXT, terminal INTEGER, receipt TEXT, "
+                "PRIMARY KEY(boot,request_id))"
+            )
             # A restarted tracker cannot prove what happened while it was offline.
-            self.abandon('TRACKER_RESTARTED')
+            self.abandon("TRACKER_RESTARTED")
 
     def abandon(self, reason):
         receipts = []
         with self.db:
-            for row in self.db.execute('SELECT * FROM arm_receipts WHERE terminal=0').fetchall():
-                obj = json.loads(row['request']).get('object_id')
-                self.db.execute("UPDATE objects SET location='UNKNOWN' WHERE object_id=?", (obj,))
-                receipt = dict(schema_version='1.0', boot_id=row['boot'], request_id=row['request_id'],
-                    simulated=True, execution='uncertain', error=reason, terminal=True,
-                    database_location='UNKNOWN' if obj else None, physical_completion=False)
-                self.db.execute('UPDATE arm_receipts SET terminal=1,receipt=? WHERE boot=? AND request_id=?',
-                    (json.dumps(receipt), row['boot'], row['request_id']))
+            for row in self.db.execute("SELECT * FROM arm_receipts WHERE terminal=0").fetchall():
+                req = json.loads(row["request"])
+                obj = req.get("object_id")
+                if obj:
+                    self.db.execute("UPDATE objects SET location='UNKNOWN' WHERE object_id=?", (obj,))
+                else:
+                    self.db.execute("UPDATE objects SET location='UNKNOWN' WHERE location='GRIPPER'")
+                receipt = dict(
+                    schema_version="1.0",
+                    boot_id=row["boot"],
+                    request_id=row["request_id"],
+                    simulated=True,
+                    execution="uncertain",
+                    error=reason,
+                    terminal=True,
+                    database_location="UNKNOWN" if obj else None,
+                    physical_completion=False,
+                )
+                self.db.execute(
+                    "UPDATE arm_receipts SET terminal=1,receipt=? WHERE boot=? AND request_id=?",
+                    (json.dumps(receipt, ensure_ascii=False), row["boot"], row["request_id"]),
+                )
                 receipts.append(receipt)
         return receipts
 
     def busy(self):
-        return self.db.execute('SELECT 1 FROM arm_receipts WHERE terminal=0 LIMIT 1').fetchone() is not None
+        return (
+            self.db.execute("SELECT 1 FROM arm_receipts WHERE terminal=0 LIMIT 1").fetchone()
+            is not None
+        )
+
+    def _object_location(self, oid):
+        if not oid:
+            return None
+        row = self.db.execute("SELECT location FROM objects WHERE object_id=?", (oid,)).fetchone()
+        return row[0] if row else None
 
     def consume(self, event):
-        if event.get('schema_version') != '1.0' or event.get('simulated') is not True:
+        if event.get("schema_version") != "1.0":
             return None
-        boot, rid, seq = event['boot_id'], event['request_id'], event['seq']
-        if not rid:
+        boot = event.get("boot_id")
+        rid = event.get("request_id")
+        seq = event.get("seq")
+        if not boot or not rid or seq is None:
             return None
+        simulated = bool(event.get("simulated", False))
+
         with self.db:
-            row = self.db.execute('SELECT * FROM arm_receipts WHERE boot=? AND request_id=?', (boot, rid)).fetchone()
-            if row and seq <= row['seq']:
-                return json.loads(row['receipt']) if row['receipt'] else None
-            if event['event'] == 'accepted' and not row:
-                req = event['request']
-                obj = self.db.execute('SELECT location FROM objects WHERE object_id=?', (req.get('object_id'),)).fetchone()
-                location = obj[0] if obj else None
-                expected = 'GRIPPER' if req['command'] == 'place' else req.get('source_location')
+            row = self.db.execute(
+                "SELECT * FROM arm_receipts WHERE boot=? AND request_id=?", (boot, rid)
+            ).fetchone()
+            if row and seq <= row["seq"]:
+                return json.loads(row["receipt"]) if row["receipt"] else None
+
+            if event["event"] == "accepted" and not row:
+                req = event["request"]
+                cmd = req["command"]
+                oid = req.get("object_id")
+                location = self._object_location(oid) if oid else (WORKTOP if cmd == "store" else None)
                 error = None
-                if req['command'] != 'home' and (not obj or location != expected):
-                    error = 'DATABASE_SOURCE_CONFLICT'
-                receipt = dict(schema_version='1.0', boot_id=boot, request_id=rid,
-                    simulated=True, execution='tracking_error' if error else 'running',
-                    error=error, database_location=location, terminal=bool(error))
-                self.db.execute('INSERT INTO arm_receipts VALUES (?,?,?,?,?,?,?)',
-                    (boot, rid, json.dumps(req), seq, location, int(bool(error)), json.dumps(receipt)))
+                if cmd == "place":
+                    if location != "GRIPPER":
+                        error = "DATABASE_SOURCE_CONFLICT"
+                elif cmd in ("pick", "handover"):
+                    if location is None or location not in (req.get("source_location"), "UNKNOWN"):
+                        error = "DATABASE_SOURCE_CONFLICT"
+                receipt = dict(
+                    schema_version="1.0",
+                    boot_id=boot,
+                    request_id=rid,
+                    command=cmd,
+                    simulated=simulated,
+                    execution="tracking_error" if error else "running",
+                    error=error,
+                    database_location=location,
+                    terminal=bool(error),
+                )
+                self.db.execute(
+                    "INSERT INTO arm_receipts VALUES (?,?,?,?,?,?,?)",
+                    (
+                        boot,
+                        rid,
+                        json.dumps(req, ensure_ascii=False),
+                        seq,
+                        location,
+                        int(bool(error)),
+                        json.dumps(receipt, ensure_ascii=False),
+                    ),
+                )
                 return receipt
-            if not row or row['terminal']:
-                return json.loads(row['receipt']) if row and row['receipt'] else None
-            req = json.loads(row['request'])
-            location = row['location']
-            target = location
-            kind = event['event']
-            if kind == 'pick_completed':
-                target = 'GRIPPER'
-            elif kind == 'place_completed' and event.get('verified') is True:
-                target = req.get('target_location')
-                if event.get('target_location') != target:
-                    raise ValueError('Arm destination does not match request')
-            elif kind == 'task_completed' and req.get('object_id'):
-                if event.get('held_object') == req['object_id']:
-                    target = 'GRIPPER'
-                elif location == 'GRIPPER' or event.get('object_location') != location:
-                    # Released without confirmed placement (including emergency stop).
-                    target = 'UNKNOWN'
+
+            if not row or row["terminal"]:
+                return json.loads(row["receipt"]) if row and row["receipt"] else None
+
+            req = json.loads(row["request"])
+            prev_receipt = json.loads(row["receipt"]) if row["receipt"] else {}
+            cmd = req["command"]
+            location = row["location"]
+            kind = event["event"]
             error = None
-            if target != location:
-                changed = self.db.execute('UPDATE objects SET location=? WHERE object_id=? AND location=?',
-                    (target, req.get('object_id'), location))
-                if changed.rowcount != 1:
-                    error = 'DATABASE_LOCATION_CONFLICT'
+            object_found_flag = bool(prev_receipt.get("object_found", False))
+            scan_summary = prev_receipt.get("workspace_scan")
+
+            if kind == "workspace_scanned" and event.get("location") == WORKTOP:
+                rec_ids = [str(x) for x in (event.get("recognized_objects") or [])]
+                for rec_oid in rec_ids:
+                    self.db.execute(
+                        "UPDATE objects SET location=? WHERE object_id=? AND location<>'GRIPPER'",
+                        (WORKTOP, rec_oid),
+                    )
+                if not req.get("object_ids"):
+                    if rec_ids:
+                        placeholders = ",".join("?" for _ in rec_ids)
+                        self.db.execute(
+                            f"UPDATE objects SET location='UNKNOWN' WHERE location=? AND object_id NOT IN ({placeholders})",
+                            (WORKTOP, *rec_ids),
+                        )
+                    else:
+                        self.db.execute(
+                            "UPDATE objects SET location='UNKNOWN' WHERE location=?",
+                            (WORKTOP,),
+                        )
+                scan_summary = {
+                    "is_empty": bool(event.get("is_empty")),
+                    "recognized_objects": rec_ids,
+                    "unknown_objects": event.get("unknown_objects") or [],
+                }
+
+            elif kind == "object_found":
+                object_found_flag = True
+                found_oid = event.get("object_id") or req.get("object_id")
+                found_loc = event.get("location") or req.get("source_location")
+                if found_oid and found_loc in VALID_LOCATIONS:
+                    self.db.execute(
+                        "UPDATE objects SET location=? WHERE object_id=? AND location='UNKNOWN'",
+                        (found_loc, found_oid),
+                    )
+                    if req.get("object_id") == found_oid:
+                        location = found_loc
+
+            elif kind == "pick_completed":
+                picked_oid = event.get("object_id") or req.get("object_id")
+                if picked_oid:
+                    changed = self.db.execute(
+                        "UPDATE objects SET location='GRIPPER' WHERE object_id=?",
+                        (picked_oid,),
+                    )
+                    if changed.rowcount != 1 and cmd in ("pick", "handover"):
+                        error = "DATABASE_LOCATION_CONFLICT"
+                    elif req.get("object_id") == picked_oid:
+                        location = "GRIPPER"
+
+            elif kind == "place_completed" and event.get("verified") is True:
+                placed_oid = event.get("object_id") or req.get("object_id")
+                dst = event.get("target_location")
+                if dst not in VALID_LOCATIONS:
+                    raise ValueError(f"Unknown verified destination: {dst}")
+                if (
+                    cmd in ("place", "handover")
+                    and not event.get("abort_return")
+                    and dst != req.get("target_location")
+                ):
+                    raise ValueError("Arm destination does not match request")
+                if placed_oid:
+                    changed = self.db.execute(
+                        "UPDATE objects SET location=? WHERE object_id=?",
+                        (dst, placed_oid),
+                    )
+                    if changed.rowcount != 1 and cmd in ("place", "handover"):
+                        error = "DATABASE_LOCATION_CONFLICT"
+                    elif req.get("object_id") == placed_oid:
+                        location = dst
+
+            elif kind == "task_completed":
+                outcome = event.get("outcome")
+                err_obj = event.get("error")
+                err_code = err_obj.get("code") if isinstance(err_obj, dict) else None
+                oid = req.get("object_id")
+
+                if oid:
+                    cur_loc = self._object_location(oid)
+                    if err_code == "OBJECT_NOT_FOUND" and event.get("held_object") != oid:
+                        # Camera confirmed the requested slot does not contain the item.
+                        self.db.execute(
+                            "UPDATE objects SET location='UNKNOWN' WHERE object_id=? AND location=?",
+                            (oid, req.get("source_location")),
+                        )
+                        cur_loc = self._object_location(oid)
+                    elif event.get("held_object") == oid:
+                        self.db.execute(
+                            "UPDATE objects SET location='GRIPPER' WHERE object_id=?",
+                            (oid,),
+                        )
+                        cur_loc = "GRIPPER"
+                    elif outcome == "ABORTED":
+                        ret_to = event.get("returned_to")
+                        if ret_to and cur_loc != ret_to:
+                            cur_loc = "UNKNOWN"
+                            self.db.execute(
+                                "UPDATE objects SET location='UNKNOWN' WHERE object_id=?",
+                                (oid,),
+                            )
+                        elif not ret_to and cur_loc == "GRIPPER":
+                            cur_loc = "UNKNOWN"
+                            self.db.execute(
+                                "UPDATE objects SET location='UNKNOWN' WHERE object_id=?",
+                                (oid,),
+                            )
+                    elif cur_loc == "GRIPPER" or (
+                        outcome not in ("SUCCEEDED", "ABORTED")
+                        and err_code not in ("CAMERA_TIMEOUT", "WRONG_OBJECT_IN_SLOT", "GRASP_FAILED", "SINGULARITY", "CONTROL_DEVIATION", "TIMEOUT")
+                        and event.get("object_location") != cur_loc
+                    ):
+                        # Released or stopped mid-flight without confirmed placement.
+                        self.db.execute(
+                            "UPDATE objects SET location='UNKNOWN' WHERE object_id=?",
+                            (oid,),
+                        )
+                        cur_loc = "UNKNOWN"
+                    location = cur_loc
+
+                    if outcome == "SUCCEEDED" and cmd in ("pick", "place", "handover"):
+                        expected = "GRIPPER" if cmd == "pick" else req["target_location"]
+                        if location != expected:
+                            error = error or "MISSING_VERIFIED_MILESTONE"
+
+                elif cmd == "store":
+                    if event.get("held_object") is None:
+                        self.db.execute(
+                            "UPDATE objects SET location='UNKNOWN' WHERE location='GRIPPER'"
+                        )
+                    sr = event.get("store_result") or {}
+                    for sk in sr.get("skipped_objects") or ():
+                        if sk.get("reason") == "NOT_ON_WORKTOP" and sk.get("object_id"):
+                            self.db.execute(
+                                "UPDATE objects SET location='UNKNOWN' WHERE object_id=? AND location=?",
+                                (sk["object_id"], WORKTOP),
+                            )
+                    if outcome == "SUCCEEDED":
+                        for st_item in sr.get("stored_objects") or ():
+                            if self._object_location(st_item.get("object_id")) != st_item.get("target_location"):
+                                error = error or "MISSING_VERIFIED_MILESTONE"
+                                break
+
+            terminal = kind == "task_completed" or bool(error)
+            outcome_val = event.get("outcome")
+            if terminal:
+                if error:
+                    exec_state = "tracking_error"
+                elif outcome_val == "SUCCEEDED":
+                    exec_state = "completed"
+                elif outcome_val == "ABORTED":
+                    exec_state = "aborted"
                 else:
-                    location = target
-            terminal = kind == 'task_completed' or bool(error)
-            if kind == 'task_completed' and event.get('outcome') == 'SUCCEEDED' and req['command'] != 'home':
-                expected = 'GRIPPER' if req['command'] == 'pick' else req['target_location']
-                if location != expected:
-                    error = error or 'MISSING_VERIFIED_MILESTONE'
-            receipt = dict(schema_version='1.0', boot_id=boot, request_id=rid, simulated=True,
-                execution=('completed' if event.get('outcome') == 'SUCCEEDED' else 'failed') if terminal else 'running',
-                outcome=event.get('outcome'), error=error or event.get('error'),
-                database_location=location, terminal=terminal, milestone=kind,
-                physical_completion=False)
-            if error:
-                receipt['execution'] = 'tracking_error'
-            self.db.execute('UPDATE arm_receipts SET seq=?,location=?,terminal=?,receipt=? WHERE boot=? AND request_id=?',
-                (seq, location, int(terminal), json.dumps(receipt), boot, rid))
+                    exec_state = "failed"
+            else:
+                exec_state = "running"
+
+            receipt = dict(
+                schema_version="1.0",
+                boot_id=boot,
+                request_id=rid,
+                command=cmd,
+                simulated=simulated,
+                execution=exec_state,
+                outcome=outcome_val,
+                error=error or event.get("error"),
+                database_location=location,
+                object_found=object_found_flag,
+                terminal=terminal,
+                milestone=kind,
+                physical_completion=bool(event.get("physical_completion", False)),
+            )
+            if scan_summary is not None:
+                receipt["workspace_scan"] = scan_summary
+            if event.get("store_result") is not None:
+                receipt["store_result"] = event["store_result"]
+            if event.get("returned_to") is not None:
+                receipt["returned_to"] = event["returned_to"]
+
+            self.db.execute(
+                "UPDATE arm_receipts SET seq=?,location=?,terminal=?,receipt=? WHERE boot=? AND request_id=?",
+                (seq, location, int(terminal), json.dumps(receipt, ensure_ascii=False), boot, rid),
+            )
             return receipt

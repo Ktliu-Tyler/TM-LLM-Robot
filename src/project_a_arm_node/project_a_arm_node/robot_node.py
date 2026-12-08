@@ -1,6 +1,9 @@
-"""Standalone ROS 2 robot arm node speaking Arm API v1 + optional embedded LAN API."""
+"""Standalone ROS 2 robot arm node speaking Arm API v1 + embedded LAN API + SQLite sync."""
+from contextlib import closing
 import importlib
 import json
+from pathlib import Path
+import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -14,6 +17,7 @@ from project_a_arm_node.driver_base import ArmHardwareDriver, DryRunDriver
 from project_a_arm_node.lan_http import LanEventHub, create_lan_http_server
 from project_a_arm_node.protocol import LEGACY_COMMAND_TOPIC, PREFIX
 from project_a_arm_node.robot_executor import ArmExecutor
+from project_a_arm_node.workbench_link import OBJECT_FIELDS, TOPIC as WORKBENCH_STATE_TOPIC
 
 
 def load_driver(spec, logger):
@@ -30,8 +34,20 @@ def load_driver(spec, logger):
     return cls()
 
 
+def read_sqlite_inventory(db_path):
+    """Read current objects + dynamic home_location directly from a SQLite file."""
+    path = Path(db_path).expanduser().resolve()
+    if not path.is_file():
+        return []
+    cols = ", ".join(OBJECT_FIELDS)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute(f"SELECT {cols} FROM objects ORDER BY object_id").fetchall()
+        return [dict(r) for r in rows]
+
+
 class StandaloneRobotNode(Node):
-    """Robot-side ROS 2 node executing pick/place/handover/home over Arm API v1."""
+    """Robot-side ROS 2 node executing pick/place/handover/store/home over Arm API v1."""
 
     def __init__(self):
         super().__init__("workbench_arm_robot")
@@ -45,6 +61,7 @@ class StandaloneRobotNode(Node):
         self.strict_world = bool(self.declare_parameter("strict_world", False).value)
         self.max_past_skew_sec = float(self.declare_parameter("max_past_skew_sec", 10.0).value)
         self.max_future_skew_sec = float(self.declare_parameter("max_future_skew_sec", 2.0).value)
+        self.db_path = str(self.declare_parameter("db_path", "").value).strip()
         driver_spec = str(self.declare_parameter("driver_class", "dry_run").value)
 
         driver = load_driver(driver_spec, logger=lambda m: self.get_logger().info(m))
@@ -54,6 +71,7 @@ class StandaloneRobotNode(Node):
         if isinstance(driver, DryRunDriver):
             driver.configure({"strict_world": self.strict_world})
 
+        provider = (lambda: read_sqlite_inventory(self.db_path)) if self.db_path else None
         self.hub = LanEventHub()
         self.events_pub = self.create_publisher(String, PREFIX + "/event", 100)
         self.state_pub = self.create_publisher(
@@ -67,7 +85,15 @@ class StandaloneRobotNode(Node):
             simulated=self.simulated,
             max_past_skew_sec=self.max_past_skew_sec,
             max_future_skew_sec=self.max_future_skew_sec,
+            inventory_provider=provider,
         )
+        self._world_initialized = False
+        if provider is not None:
+            initial_rows = provider()
+            if initial_rows:
+                self.arm_executor.update_inventory(initial_rows, sync_driver_world=True)
+                self._world_initialized = True
+
         self._legacy_cache = OrderedDict()
 
         self.create_subscription(
@@ -76,11 +102,37 @@ class StandaloneRobotNode(Node):
         self.create_subscription(
             String, PREFIX + "/control", lambda msg: self._on_ros_msg(msg, True), 10
         )
+        self.create_subscription(
+            String,
+            WORKBENCH_STATE_TOPIC,
+            self._on_workbench_state,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+        )
         if self.accept_legacy:
             self.create_subscription(String, LEGACY_COMMAND_TOPIC, self._on_legacy_msg, 10)
 
         self.publish_state()
         self.create_timer(0.1, self.publish_state)
+
+    def _on_workbench_state(self, msg):
+        try:
+            data = json.loads(msg.data)
+            objects = data.get("objects")
+            if isinstance(objects, list) and objects:
+                sync_world = not self._world_initialized
+                self.arm_executor.update_inventory(objects, sync_driver_world=sync_world)
+                self._world_initialized = True
+        except Exception as err:
+            self.get_logger().warning(f"Ignored invalid workbench state snapshot: {err}")
+
+    def replace_inventory(self, body):
+        objects = body.get("objects")
+        if not isinstance(objects, list) or not objects:
+            raise ValueError("objects must be a non-empty list")
+        sync_world = bool(body.get("sync_world", not self._world_initialized))
+        rows = self.arm_executor.update_inventory(objects, sync_driver_world=sync_world)
+        self._world_initialized = True
+        return {"objects": rows, "received_at": time.time()}
 
     def _on_executor_event(self, event_dict):
         self.events_pub.publish(String(data=json.dumps(event_dict, ensure_ascii=False)))
@@ -97,7 +149,8 @@ class StandaloneRobotNode(Node):
     def _on_legacy_msg(self, msg):
         try:
             data = json.loads(msg.data)
-            if data.get("api") not in ("place_object", "return_object"):
+            api = data.get("api")
+            if api not in ("place_object", "return_object"):
                 raise ValueError("Unsupported legacy API")
             rid = data["task_id"]
             if not isinstance(rid, str) or not rid.strip():
@@ -107,17 +160,28 @@ class StandaloneRobotNode(Node):
                 cmd = self._legacy_cache[rid][1]
             else:
                 args = data["args"]
-                cmd = {
-                    "schema_version": "1.0",
-                    "request_id": rid,
-                    "command": "handover",
-                    "sent_at": time.time(),
-                    "timeout_sec": 60,
-                    "user_id": data.get("user_id", ""),
-                    "object_id": args["object_id"],
-                    "source_location": args["source_location"],
-                    "target_location": args["target_location"],
-                }
+                if api == "return_object":
+                    cmd = {
+                        "schema_version": "1.0",
+                        "request_id": rid,
+                        "command": "store",
+                        "sent_at": time.time(),
+                        "timeout_sec": 90,
+                        "user_id": data.get("user_id", ""),
+                        "object_ids": [args["object_id"]],
+                    }
+                else:
+                    cmd = {
+                        "schema_version": "1.0",
+                        "request_id": rid,
+                        "command": "handover",
+                        "sent_at": time.time(),
+                        "timeout_sec": 60,
+                        "user_id": data.get("user_id", ""),
+                        "object_id": args["object_id"],
+                        "source_location": args["source_location"],
+                        "target_location": args["target_location"],
+                    }
                 if rid not in self._legacy_cache:
                     self._legacy_cache[rid] = (fp, cmd)
                 if len(self._legacy_cache) > 1024:
@@ -139,7 +203,7 @@ class StandaloneRobotNode(Node):
     def configure_driver(self, patch):
         with self.arm_executor.lock:
             if self.arm_executor.active is not None:
-                raise ValueError("Cannot reconfigure while BUSY")
+                raise ValueError("Cannot reconfigure while task is active")
             if not hasattr(self.arm_executor.driver, "configure"):
                 raise ValueError("Active hardware driver does not support runtime config")
             return self.arm_executor.driver.configure(patch)
@@ -153,7 +217,13 @@ class StandaloneRobotNode(Node):
             mapping = body.get("objects")
             if mapping is not None and not isinstance(mapping, dict):
                 raise ValueError("objects must be a mapping")
-            return self.arm_executor.driver.reset_world(mapping)
+            unknowns = body.get("unknown_worktop_objects")
+            res = self.arm_executor.driver.reset_world(mapping, unknown_worktop_objects=unknowns)
+            for oid, loc in res.items():
+                self.arm_executor.known_locations[oid] = loc
+                if oid in self.arm_executor.inventory_catalog:
+                    self.arm_executor.inventory_catalog[oid]["location"] = loc
+            return res
 
 
 def main():
@@ -172,6 +242,8 @@ def main():
             allow_public_ip=node.allow_public_ip,
             configure_fn=node.configure_driver if is_dry_run else None,
             reset_world_fn=node.reset_driver_world if is_dry_run else None,
+            inventory_get=node.arm_executor.get_inventory_rows,
+            inventory_put=node.replace_inventory,
             extra_health_fn=lambda: {
                 "simulated": node.simulated,
                 "physical_driver": bool(node.arm_executor.driver.is_physical),

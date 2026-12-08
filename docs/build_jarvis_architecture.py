@@ -24,10 +24,10 @@ def edge(points, both=False):
 
 
 text(50, 65, "Jarvis / Workbench — Current Implementation", 42)
-text(50, 105, "Voice, inventory and simulated arm completion | 2026-11-30", 24, "#a6c4cc")
-box(50, 155, 435, "Control Room", ["Admin 8765 · Jarvis 8767 · 3D 8768", "Node controls, scores and task trace", "A / B / C and delivery-zone map"])
+text(50, 105, "Voice, inventory and simulated arm completion | 2026-12-01", 24, "#a6c4cc")
+box(50, 155, 435, "Control Room", ["Admin 8765 · Jarvis 8767 · 3D 8768", "Node controls, scores and task trace", "A / B and delivery-zone map"])
 box(575, 155, 435, "Jarvis Voice Worker", ["WSL or Windows WASAPI input", "Wake word + Qwen3-ASR", "Recognized turn text"])
-box(1100, 155, 450, "Turn Identity", ["Manual user or speaker profile", "Inventory validates mapped users", "U_A / U_B / U_C"])
+box(1100, 155, 450, "Turn Identity", ["Manual user or speaker profile", "Inventory validates mapped users", "U_A / U_B"])
 box(50, 380, 435, "VoiceLoop / Windows TTS", ["Progress updates and final response", "Jarvis can interrupt playback", "Use the 3D control page to stop motion"])
 box(575, 380, 435, "workbench_chat / Jarvis", ["Session memory and tool validation", "chat_arm dispatches items in order", "Waits for arm and database results"])
 box(1100, 380, 450, "Ollama / Qwen3.5-4B", ["Multi-turn conversation", "Structured inventory and action tools", "Streaming replies"])
@@ -35,7 +35,7 @@ box(50, 625, 435, "Legacy Dispatch", ["Single-turn Agent or normal mode", "arm/c
 box(575, 625, 435, "workbench_state", ["Inventory Service and task planning", "arm_tracking checks milestones", "Publishes committed receipts"])
 box(1100, 625, 450, "workbench_arm_sim", ["Arm v1 handover, events and state", "3D workspace, stop and recovery", "Simulated motion and verification"], "#694c2f")
 box(575, 850, 435, "SQLite / Workbench", ["Objects, owners, current locations", "Home slots and user storage zones", "Durable arm_receipts"])
-box(1100, 850, 450, "Workbench Locations", ["Rear: A / B / C, multiple objects", "Center: worktop", "Delivery: left, front and right"], "#344553")
+box(1100, 850, 450, "Workbench Locations", ["Rear: A / B, multiple objects", "Center: worktop", "Delivery: left, front and right"], "#344553")
 edge('485,230 530,230 530,410 575,410')
 edge('795,295 795,380'); text(812,341,"Turn text",19)
 edge('1100,265 1055,265 1055,323 940,323 940,380')

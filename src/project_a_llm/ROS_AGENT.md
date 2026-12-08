@@ -6,7 +6,7 @@
 
 現行全系統請先看 [完整節點架構圖](../../docs/NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](../../docs/NODE_API_CONTRACTS.md)。下方包含早期 Agent 的操作與歷史驗證紀錄；新版 Chat 的結果格式、內部語音路徑與聲紋融合以新對接規格區分說明。
 
-新版 `workbench_chat`（Jarvis）已整合進工作台控制室，可與舊版 Agent 互斥切換；沿用 agent/input、agent/result 與 Inventory，支援查詢、拿取／放置／歸位／清理桌面與規則更新；一般模式發布 arm/command，模擬模式只更新資料庫。支援 Jarvis 喚醒、最終朗讀打斷、任務結束／閒置回待機。8767 監控頁內嵌在 8765 控制室，詳見[運行方法與架構](../../docs/LIVE_CHAT.md)。
+新版 `workbench_chat`（Jarvis）已整合進工作台控制室，可與舊版 Agent 互斥切換；沿用 agent/input、agent/result 與 Inventory，支援查詢、拿取／放置／歸位／清理桌面與規則更新；一般模式發布 arm/command，即時資料模擬由 state 更新資料庫；3D 手臂連動以 v1 模擬事件追蹤並寫回。支援 Jarvis 喚醒、最終朗讀打斷、任務結束／閒置回待機。8767 監控頁內嵌在 8765 控制室，詳見[運行方法與架構](../../docs/LIVE_CHAT.md)。
 
 現行 3D 模擬與完成回執見 [手臂 API v1](../../docs/ARM_API_V1.md) 和 [3D 連動指南](../../docs/ARM_CHAT_INTEGRATION.md)。本頁保留舊版單次 Agent 的相容操作。
 
@@ -32,7 +32,7 @@ say() {
   ros2 topic pub --once /project_a/agent/input std_msgs/msg/String "$msg"
 }
 say U_A '我想要把橡皮擦拿去桌面'
-say U_A '我想要把尺拿去桌面'
+say U_A '我想要把立可帶拿去桌面'
 say U_A '清理桌面'
 ```
 
@@ -40,25 +40,19 @@ say U_A '清理桌面'
 
 ## 區域、所有者與歸位規則
 
-| 區域 | 初始登記 | 使用規則 |
-| --- | --- | --- |
-| A 區 | 筆 P01、橡皮擦 E01，屬於小安 U_A | 可放多件 |
-| B 區 | 尺 R01，屬於小林 U_B | 可放多件 |
-| C 區 | 計算機 CAL01，屬於小陳 U_C | 可放多件 |
-| 工作檯桌面 | 空 | 暫放區，容量未設上限。單純取物時預設送到這裡。 |
-| 左交付區、前交付區、右交付區 | 空 | 三個獨立暫放區，容量未設上限。交付時請明確說出方向。 |
+本節與 Jarvis、Inventory CLI 共用[工作台位置規格](../../docs/WORKBENCH_LOCATION_SPEC.md)及[預設物品規格](../../docs/WORKBENCH_DEFAULT_INVENTORY.md)。八個收納格每格一件，桌面為 Workbrench，左右交付為 Place_L、Place_R。A/B 可用於查詢全區。
 
-每件物品的 `location` 記錄目前位置，`home_location` 記錄持久化歸位規則。暫放、取物及清桌都保留原規則。只有明確的變更指令能更新預設位置；同區可作為多件物品的預設歸位區。桌面與交付區不能設成預設位置。「我的」依輸入的 user_id 篩選；單憑物品名稱可查或搬動其他人的唯一物品。本機介面目前信任呼叫端提供的身分。
+每件物品的 location 記錄現址，home_location 記錄 SQLite 當前的歸位規則。初始化才使用預設物品表，後續查詢與搬運依當前資料。暫放和清桌保留歸位規則，只有 set_home 能改它。「我的」以發話的 user_id 為準。
 
 | 指令或用途 | 工具 | 實際行為 |
 | --- | --- | --- |
-| 查看整個資料庫的狀態／我的橡皮擦在哪裡／查詢小林的使用者資料 | status／objects／users | 回傳資料庫現況、符合條件的物品或使用者 |
+| 查看整個資料庫的狀態／我的橡皮擦在哪裡／查詢員工B的使用者資料 | status／objects／users | 回傳資料庫現況、符合條件的物品或使用者 |
 | 幫我拿我的筆 | pick | 查得唯一物品及已知來源後，規劃送到工作檯桌面 |
-| 我想要把橡皮擦拿去桌面／幫我拿我的筆到前交付區 | place | 允許暫放，保留 home_location |
-| 把尺放到 B | place | 依尺的預設歸位區接受放置 |
-| 把尺的預設位置改為 B | set_home | 確認物主所屬區後更新歸位規則。目前位置保留；下次歸位使用新規則 |
+| 我想要把橡皮擦拿去桌面／幫我拿我的筆到左交付區 | place | 允許暫放，保留 home_location |
+| 把立可帶放到 B1 | place | 依立可帶的當前歸位規則接受放置 |
+| 把立可帶的預設位置改為 B3 | set_home | 確認物主所屬區後更新歸位規則。目前位置保留；下次歸位使用新規則 |
 | 把筆歸位／清理桌面 | restore／tidy | 分別產生單件或整個桌面的歸位任務，目的地取自各物品自己的 home_location；已在目的地時 tasks 為空 |
-| 把 P01 的位置更新為 A | move | 確認已搬運後直接登記目前位置；接受預設儲位或暫放區，成功後發布新快照 |
+| 把 P01 的位置更新為 A1 | move | 確認已搬運後直接登記目前位置；接受預設儲位或暫放區，成功後發布新快照 |
 
 ## 模擬完成與一般派送
 
@@ -133,9 +127,9 @@ ros2 topic echo /project_a/speech/command --full-length
 
 每次新發話使用新 utterance_id。Agent 最多接受 16 筆處理中或排隊的發話；滿載回 QUEUE_FULL。同一次啟動會快取最近 512 筆成功或澄清結果，重送同一 ID 與內容時回傳快取；同 ID 不同內容回 ID_CONFLICT。一般模式依發話、動作及物品產生穩定的 task_id，供未來手臂端去重。
 
-## 2026-11-30 三人工作台配置
+## 2026-12-01 兩人工作台配置
 
-`status` 會回傳七個位置及三位使用者的 `storage_zone`。新版模擬搬運、交付與回執的實際結果見 [2026-11-30 驗收紀錄](../../docs/ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。
+`status` 會回傳十一個位置及兩位使用者的 `storage_zone`。新版模擬搬運、交付與回執的實際結果見 [2026-12-01 驗收紀錄](../../docs/ARM_CHAT_INTEGRATION.md#兩區兩位使用者驗收)。
 
 ## 2026-11-09 驗證紀錄
 
@@ -143,7 +137,7 @@ ros2 topic echo /project_a/speech/command --full-length
 
 | 核對項目 | 觀察結果 |
 | --- | --- |
-| 資料與身分查詢 | status 回六個位置；「我的橡皮擦」回 U_A 的 E01；小林資料回 U_B |
+| 資料與身分查詢 | status 回六個位置；「我的橡皮擦」回 U_A 的 E01；員工B資料回 U_B |
 | 兩件物品暫放與清桌 | 橡皮擦、尺出現在監看視窗的桌面區，SQLite 保留 A2、B1 歸位規則。清桌一次回兩筆任務，物品回原位，桌面顯示空位 |
 | 儲存限制 | 將尺放到空的 B2、將尺預設為桌面，均收到預期的 error |
 | 明確修改與單件歸位 | 把筆的預設改為 B2 時仍位於 A1，歸位後才移至 B2 |
@@ -208,13 +202,13 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
 
 | Topic／情境 | data 內容 |
 | --- | --- |
-| agent/result · 模擬完成 | `{"utterance_id":"demo-001","status":"ok","tool":"place","result":{"tasks":[{"object_id":"E01","source_location":"A","target_location":"工作檯桌面"}],"simulated":true}}` |
-| agent/result · 一般模式已派送 | `{"utterance_id":"demo-001","status":"ok","tool":"place","result":{"tasks":[{"object_id":"E01","source_location":"A","target_location":"工作檯桌面"}]}}` |
+| agent/result · 模擬完成 | `{"utterance_id":"demo-001","status":"ok","tool":"place","result":{"tasks":[{"object_id":"E01","source_location":"A4","target_location":"Workbrench"}],"simulated":true}}` |
+| agent/result · 一般模式已派送 | `{"utterance_id":"demo-001","status":"ok","tool":"place","result":{"tasks":[{"object_id":"E01","source_location":"A4","target_location":"Workbrench"}]}}` |
 | agent/result · 需澄清 | `{"utterance_id":"demo-001","status":"clarify","message":"請指定唯一的物品名稱或編號。"}` |
 | agent/result · 服務錯誤 | `{"utterance_id":"demo-001","status":"error","error":"STATE_UNAVAILABLE"}` |
 | speech/command · 模擬 | `{"utterance_id":"demo-001","text":"模擬搬運完成。"}` |
-| arm/command · 一般模式暫放 | `{"utterance_id":"demo-001","task_id":"cf6f6081-bae7-5900-89d6-338a75fcc870","user_id":"U_A","api":"place_object","args":{"object_id":"E01","source_location":"A","target_location":"工作檯桌面"}}` |
-| arm/command · 一般模式歸位 | `{"utterance_id":"demo-002","task_id":"af019deb-2fed-53f0-9e43-889c7dbcc920","user_id":"U_A","api":"return_object","args":{"object_id":"E01","source_location":"工作檯桌面","target_location":"A"}}` |
+| arm/command · 一般模式暫放 | `{"utterance_id":"demo-001","task_id":"cf6f6081-bae7-5900-89d6-338a75fcc870","user_id":"U_A","api":"place_object","args":{"object_id":"E01","source_location":"A4","target_location":"Workbrench"}}` |
+| arm/command · 一般模式歸位 | `{"utterance_id":"demo-002","task_id":"af019deb-2fed-53f0-9e43-889c7dbcc920","user_id":"U_A","api":"return_object","args":{"object_id":"E01","source_location":"Workbrench","target_location":"A4"}}` |
 
 ### 資料庫請求、回覆與快照
 
@@ -236,7 +230,7 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
 ```json
 {
   "ok": true,
-  "result_json": "{\"tasks\":[{\"object_id\":\"E01\",\"source_location\":\"A\",\"target_location\":\"工作檯桌面\"}],\"simulated\":true}",
+  "result_json": "{\"tasks\":[{\"object_id\":\"E01\",\"source_location\":\"A4\",\"target_location\":\"Workbrench\"}],\"simulated\":true}",
   "error": ""
 }
 ```
@@ -245,7 +239,7 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
 {
   "ok": false,
   "result_json": "",
-  "error": "禁止放置：橡皮擦 的預設位置是 A。"
+  "error": "禁止放置：橡皮擦 的預設位置是 A4。"
 }
 ```
 
@@ -258,26 +252,26 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
       "object_id": "E01",
       "name": "橡皮擦",
       "owner": "U_A",
-      "location": "工作檯桌面",
-      "home_location": "A"
+      "location": "Workbrench",
+      "home_location": "A4"
     }
   ],
   "users": [
     {
       "user_id": "U_A",
-      "name": "小安",
+      "name": "員工A",
       "storage_zone": "A"
     }
   ],
   "locations": [
     {
-      "location": "A",
+      "location": "A4",
       "zone": "A",
-      "capacity": null
+      "capacity": 1
     },
     {
-      "location": "工作檯桌面",
-      "zone": "工作檯桌面",
+      "location": "Workbrench",
+      "zone": "Workbrench",
       "capacity": null
     }
   ]
@@ -298,7 +292,7 @@ ros2 topic pub --once /project_a/agent/input std_msgs/msg/String '{"data":"{\"ut
 | `POST /api/send` | `{"text":"我想要把橡皮擦拿去桌面","user_id":"U_A","target_zone":"UNKNOWN"}` | {"utterance_id":"demo-001","text":"我想要把橡皮擦拿去桌面","user_id":"U_A","target_zone":"UNKNOWN"} |
 | `GET /logs/{node}` | 無 | text/plain，UTF-8 目前日誌檔 |
 
-node 可用 state、agent、monitor、mock_speech、microphone、speaker；啟動 state 的 mode 為 simulation 或 normal，省略時使用 simulation。send 回覆的 utterance_id 由 admin 產生，輪詢 state.results 以此 ID 取得 Agent 回覆。下例為啟動後尚未收到快照時的 GET /api/state。
+下方保留舊版 Agent 常用的節點操作。現行十個管理鍵及完整 HTTP 端點見 [節點 API](../../docs/NODE_API_CONTRACTS.md#10-admin-http8765-全部端點)。啟動 state 可選 arm_simulation、simulation 或 normal，直接呼叫 API 省略時使用 simulation。send 回覆的 utterance_id 由 admin 產生，輪詢 state.results 以此 ID 取得 Agent 回覆。下例為啟動後尚未收到快照時的 GET /api/state。
 
 ```json
 {
@@ -359,7 +353,7 @@ node 可用 state、agent、monitor、mock_speech、microphone、speaker；啟�
 
 Agent 接受「桌面上有甚麼」、「工具箱A有甚麼東西」與「筆在哪裡」等口語詢問。objects 的 location 可指定區域或儲位，工具箱 A 查出目前登記於 A 區的物品。回覆依目前位置（location）產生。若位置存在且沒有物品，回覆該處為空；物品查無紀錄則回覆查無符合的物品。
 
-每筆新發話的 agent/result 都含人可讀的 message；speech/command 對應的 text 使用同一句中文，並帶相同 utterance_id。例：`{"utterance_id":"demo-q","status":"ok","tool":"objects","result":{"location":"工作檯桌面","objects":[]},"message":"工作檯桌面目前是空的。"}`。語音播放端訂閱 /project_a/speech/command 並讀取 text。命令重送命中快取只重送結果，避免重複播放。
+每筆新發話的 agent/result 都含人可讀的 message；speech/command 對應的 text 使用同一句中文，並帶相同 utterance_id。例：`{"utterance_id":"demo-q","status":"ok","tool":"objects","result":{"location":"Workbrench","objects":[]},"message":"工作檯桌面目前是空的。"}`。語音播放端訂閱 /project_a/speech/command 並讀取 text。命令重送命中快取只重送結果，避免重複播放。
 
 ## Windows 麥克風與中文語音辨識
 

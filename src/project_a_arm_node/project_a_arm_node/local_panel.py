@@ -17,7 +17,7 @@ from project_a_arm_node.workbench_link import OBJECT_FIELDS, PATH as INVENTORY_P
 
 BASE = "/api/arm/v1/"
 GET_PATHS = {"state", "stream", "health", "inventory"}
-POST_PATHS = {"command", "control", "inventory"}
+POST_PATHS = {"command", "control", "inventory", "config", "world"}
 
 
 def read_inventory(path):

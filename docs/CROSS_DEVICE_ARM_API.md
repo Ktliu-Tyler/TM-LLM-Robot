@@ -1,8 +1,8 @@
 # 跨裝置機器手臂 API 與獨立節點測試指南（Arm API v1 over LAN）
 
-本文件定義**主控電腦（Windows + WSL2 Ubuntu-D）**與**同區網機器人電腦（Ubuntu + ROS 2 + Techman TM5）**之間的跨裝置控制架構、HTTP/SSE API 規格、獨立機器人節點測試流程，以及組員自訂 TM5 ROS 2 節點的對接方式。業務訊息內容完全沿用 [ARM_API_V1.md](ARM_API_V1.md) 的 `pick`、`place`、`handover`、`home` 與急停／取消控制。
+本文件定義**主控電腦（Windows + WSL2 Ubuntu-D）**與**同區網機器人電腦（Ubuntu + ROS 2 + Techman TM5）**之間的跨裝置控制架構、HTTP/SSE API 規格、獨立機器人節點測試流程，以及組員自訂 TM5 ROS 2 節點的對接方式。業務訊息內容沿用 [ARM_API_V1.md](ARM_API_V1.md) 的最新契約：`pick`（限定 `A1–A4, B1–B4` 相機確認）、`place`（限定 `Workbrench, Place_L, Place_R`）、`handover`、`store`（相機掃描 `Workbrench` 並查詢 SQLite 最新 `home_location` 逐件歸位）、`home` 與 `stop`（暫停）／`resume`（續跑）／`abort`（放棄並安全放回）。
 
-到現場安裝請照 [TM5 電腦部署與驗收](../src/project_a_arm_node/TM5_DEPLOYMENT.md)。預設 DryRun 回報 `simulated: true` 和 `physical_driver: false`，實機由組員提供符合合約的執行節點或驅動。
+**組員實機對接交接步驟、Python 驅動骨架與驗收清單請見 [TEAMMATE_HANDOFF.md](../src/project_a_arm_node/TEAMMATE_HANDOFF.md)**。位置 ID 以 [工作台位置規格](WORKBENCH_LOCATION_SPEC.md) 為準。到現場安裝請照 [TM5 電腦部署與驗收](../src/project_a_arm_node/TM5_DEPLOYMENT.md)。`lan_client` 會自動將主機 SQLite `/project_a/workbench/state`（含動態變更之預設位置）即時同步至機器人端 `/api/arm/v1/inventory`，並將實機與 DryRun 里程碑寫回主機 SQLite。
 
 [組員雙機聯調部署](TEAM_TM5_LAN_DEPLOYMENT.md) 提供主控本機 UI、SQLite 物品快照、組員 `retrieve` 和實機授權的獨立測試流程。TM5 閘道的 `enable_workbench` 啟用 `GET/POST /api/arm/v1/inventory`，以及同機的 `/project_a/workbench/state`、`/inventory`、`/arm_authorize`。此配置需建置 `workbench_interfaces`，收納位置使用單件格位 `A1–A4`、`B1–B4`。
 
@@ -98,7 +98,7 @@ ros2 run project_a_arm_node lan_gateway --ros-args -p lan_host:=0.0.0.0 -p lan_p
 在你的 Windows 瀏覽器開啟 `http://192.168.1.50:8769/`：
 - 若啟動有設 `auth_token`，輸入相同 Token 後按「連線／套用 Token」。
 - 即時查看機器人 ROS 2 節點是否 `ONLINE`、目前 `state` / `phase`、持物狀態與**雙機時鐘偏差**。
-- 選擇物品（如 `P01`）、來源（如 `A`）、目的地（如 `工作檯桌面` 或 `右交付區`），直接點擊 **HANDOVER**、**PICK**、**PLACE**、**HOME** 或 **緊急停止 ESTOP**，右側會透過 SSE 即時串流每一筆 `/project_a/arm/v1/event`。
+- 選擇物品（如 `P01`）、來源（如 `A1`）、目的地（如 `Workbrench` 或 `Place_R`），直接點擊 **HANDOVER**、**PICK**、**PLACE**、**HOME** 或 **緊急停止 ESTOP**，右側會透過 SSE 即時串流每一筆 `/project_a/arm/v1/event`。
 
 #### 方法 2：使用 `remote_cli` 命令列測試（支援 Windows / WSL）
 
@@ -106,13 +106,13 @@ ros2 run project_a_arm_node lan_gateway --ros-args -p lan_host:=0.0.0.0 -p lan_p
 # 1. 檢查區網延遲、雙機時鐘差與機器人 ROS 2 節點在線狀態
 ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 health
 
-# 2. 測試完整搬移 handover（把 P01 從 A 搬到工作檯桌面，並即時串流階段直到完成）
+# 2. 測試完整搬移 handover（把 P01 從 A1 搬到 Workbrench，並即時串流階段直到完成）
 ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 handover \
-  --object P01 --source A --target 工作檯桌面
+  --object P01 --source A1 --target Workbrench
 
 # 3. 拆開測試 pick 與 place
-ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 pick --object R01 --source B
-ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 place --object R01 --target 右交付區
+ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 pick --object CT01 --source B1
+ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 place --object CT01 --target Place_R
 
 # 4. 空夾爪回待命姿態 home
 ros2 run project_a_arm_node remote_cli --url http://192.168.1.50:8769 home
@@ -163,11 +163,11 @@ ros2 topic echo /project_a/arm/v1/event
 
 ## 5. 組員 TM5 ROS 2 節點對接規格（兩種實作法）
 
-對面組員收到我們的命令時，重點欄位如下（六個合法位置固定為 `A`、`B`、`工作檯桌面`、`左交付區`、`前交付區`、`右交付區`）：
+對面組員收到我們的命令時，重點欄位如下（位置使用 A1–A4、B1–B4、Workbrench、Place_L、Place_R）：
 
-- **`handover`**：`{"schema_version":"1.0","request_id":"...","command":"handover","sent_at":...,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A","target_location":"工作檯桌面"}`
-- **`pick`**：`{"schema_version":"1.0","request_id":"...","command":"pick","sent_at":...,"timeout_sec":60,"object_id":"P01","source_location":"A"}`
-- **`place`**：`{"schema_version":"1.0","request_id":"...","command":"place","sent_at":...,"timeout_sec":60,"object_id":"P01","target_location":"右交付區"}`
+- **`handover`**：`{"schema_version":"1.0","request_id":"...","command":"handover","sent_at":...,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A1","target_location":"Workbrench"}`
+- **`pick`**：`{"schema_version":"1.0","request_id":"...","command":"pick","sent_at":...,"timeout_sec":60,"object_id":"P01","source_location":"A1"}`
+- **`place`**：`{"schema_version":"1.0","request_id":"...","command":"place","sent_at":...,"timeout_sec":60,"object_id":"P01","target_location":"Place_R"}`
 - **`home`**：`{"schema_version":"1.0","request_id":"...","command":"home","sent_at":...,"timeout_sec":30}`
 
 ### 方式一（推薦組員採用）：繼承 `ArmHardwareDriver`，免寫狀態機與 JSON 驗證

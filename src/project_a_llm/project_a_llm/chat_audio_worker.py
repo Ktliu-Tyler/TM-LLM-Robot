@@ -1,6 +1,7 @@
-"""Persistent ASR + streaming keyword worker; stdin/stdout JSON protocol."""
+"""Persistent ASR + streaming keyword + Silero/adaptive VAD worker; stdin/stdout JSON protocol."""
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -16,9 +17,35 @@ def emit(phase, **fields):
         print(json.dumps(dict(phase=phase, **fields), ensure_ascii=False), file=PROTOCOL_OUT, flush=True)
 
 
+def _load_silero_vad():
+    vad_file = Path(
+        os.getenv("PROJECT_A_VAD_MODEL", str(Path.home() / ".cache/project_a/vad/silero_vad.onnx"))
+    )
+    if not vad_file.is_file():
+        return None
+    try:
+        import sherpa_onnx
+        cfg = sherpa_onnx.VadModelConfig(
+            silero_vad=sherpa_onnx.SileroVadModelConfig(
+                model=str(vad_file),
+                threshold=0.32,
+                min_silence_duration=0.4,
+                min_speech_duration=0.15,
+                window_size=512,
+            ),
+            sample_rate=16000,
+            num_threads=1,
+        )
+        return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=20)
+    except Exception:
+        return None
+
+
 class AudioInput:
     def __init__(self, np, spotter):
         self.np, self.spotter = np, spotter
+        self.vad = _load_silero_vad()
+        self.vad_lock = threading.Lock()
         self.condition = threading.Condition()
         self.kws_lock = threading.Lock()
         self.frames = deque(maxlen=400)
@@ -27,12 +54,38 @@ class AudioInput:
         self.error = None
         self.last_telemetry = self.last_hit = 0
         self.hit_count = 0
+        self.noise_rms = 0.0004
+        self.explicit_rms = os.getenv("PROJECT_A_VOICE_RMS")
         source = os.getenv('PROJECT_A_VOICE_SOURCE', 'RDPSource')
         self.source = os.getenv('PROJECT_A_VOICE_SOURCE_LABEL', source)
         command = json.loads(os.getenv('PROJECT_A_VOICE_CAPTURE_COMMAND', 'null')) or [
             'parec', '--raw', '--latency-msec=100', '--format=s16le', '--channels=1', '--rate=16000', '--device', source]
         self.proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         threading.Thread(target=self.read, daemon=True).start()
+
+    def effective_threshold(self) -> float:
+        if self.explicit_rms is not None:
+            return float(self.explicit_rms)
+        # Adapt automatically down to -70 dBFS (0.0003) for quiet mics while staying 4.5x above noise floor.
+        return round(max(0.0003, min(0.010, self.noise_rms * 4.5)), 6)
+
+    def _is_speech_frame(self, samples, rms: float, threshold: float) -> bool:
+        if self.vad is not None:
+            with self.vad_lock:
+                if rms >= threshold * 0.65:
+                    gain = min(80.0, 0.08 / max(rms, 1e-5)) if rms < 0.05 else 1.0
+                    boosted = self.np.clip(samples * gain, -1.0, 1.0)
+                    self.vad.accept_waveform(boosted)
+                    vad_hit = bool(self.vad.is_speech_detected())
+                    while not self.vad.empty():
+                        self.vad.pop()
+                    if vad_hit:
+                        return True
+                else:
+                    self.vad.accept_waveform(samples)
+                    while not self.vad.empty():
+                        self.vad.pop()
+        return rms >= threshold
 
     def enable_wake(self, enabled):
         with self.kws_lock:
@@ -51,19 +104,21 @@ class AudioInput:
                     except subprocess.TimeoutExpired:
                         pass
                     raise RuntimeError('麥克風串流中斷（' + self.source + '）' + (': ' + message if message else ''))
-                with self.condition:
-                    self.seq += 1
-                    self.frames.append((self.seq, raw))
-                    self.condition.notify_all()
                 samples = self.np.frombuffer(raw, dtype="<i2").astype(self.np.float32)/32768
                 rms = float(self.np.sqrt(self.np.mean(samples*samples)))
                 peak = float(self.np.max(self.np.abs(samples)))
+                # Track ambient noise floor on quiet frames only
+                if rms < max(0.003, self.noise_rms * 2.5):
+                    self.noise_rms = 0.96 * self.noise_rms + 0.04 * max(rms, 1e-5)
+                with self.condition:
+                    self.seq += 1
+                    self.frames.append((self.seq, raw, rms))
+                    self.condition.notify_all()
                 with self.kws_lock:
                     if self.enabled and self.spotter.accept(samples):
                         self.enabled = False
                         self.wake_at = time.monotonic()
-                        # Do not feed the tail of the wake word back to Chinese ASR.
-                        # Frames after detection are retained while playback stops.
+                        # Do not feed the wake word itself back into Chinese ASR.
                         self.wake_seq = self.seq
                         self.last_hit = time.time()
                         self.hit_count += 1
@@ -73,7 +128,7 @@ class AudioInput:
                         emit("telemetry", source=self.source, keyword=self.spotter.keyword,
                              rms=round(rms, 6), peak=round(peak, 6),
                              dbfs=round(20*float(self.np.log10(max(rms, 1e-6))), 1),
-                             voice_rms_threshold=float(os.getenv("PROJECT_A_VOICE_RMS", "0.012")),
+                             voice_rms_threshold=self.effective_threshold(),
                              wake_threshold=self.spotter.threshold, keyword_boost=1.5,
                              confidence=None, kws_enabled=self.enabled, audio_frames=self.seq,
                              decode_steps=self.spotter.decode_steps, hit_count=self.hit_count,
@@ -84,28 +139,34 @@ class AudioInput:
             with self.condition:
                 self.condition.notify_all()
 
-    def capture(self, timeout=30):
+    def capture(self, timeout=30, *, use_wake_buffer=True):
         np = self.np
-        threshold = float(os.getenv("PROJECT_A_VOICE_RMS", "0.012"))
+        if self.vad is not None:
+            with self.vad_lock:
+                self.vad.reset()
         with self.condition:
-            cursor = self.wake_seq if time.monotonic()-self.wake_at < 2 else self.seq
+            cursor = self.wake_seq if use_wake_buffer and time.monotonic()-self.wake_at < 2 else self.seq
             self.wake_at = 0
         chunks, pre = [], deque(maxlen=3)
         voiced = silence = 0
+        max_rms = 0.0
         started = time.monotonic()
         emit("listening")
         while chunks or time.monotonic()-started < timeout:
             with self.condition:
                 if self.error:
                     raise RuntimeError(self.error)
-                frames = [(seq, raw) for seq, raw in self.frames if seq > cursor]
+                frames = [(seq, raw, rms) for seq, raw, rms in self.frames if seq > cursor]
                 if not frames:
-                    self.condition.wait(0.2)
+                    self.condition.wait(0.15)
                     continue
-            for seq, raw in frames:
+            for seq, raw, rms in frames:
                 cursor = seq
+                if rms > max_rms:
+                    max_rms = rms
+                threshold = self.effective_threshold()
                 samples = np.frombuffer(raw, dtype="<i2").astype(np.float32)/32768
-                loud = float(np.sqrt(np.mean(samples*samples))) >= threshold
+                loud = self._is_speech_frame(samples, rms, threshold)
                 if not chunks:
                     pre.append(raw)
                     if loud:
@@ -116,11 +177,21 @@ class AudioInput:
                     chunks.append(raw)
                     voiced += int(loud)
                     silence = 0 if loud else silence+1
-                    if silence >= 9 or len(chunks) >= 150:
-                        samples = np.frombuffer(b"".join(chunks), dtype="<i2").astype(np.float32)/32768
+                    end_silence = int(os.getenv("PROJECT_A_SILENCE_FRAMES", "7")) if voiced >= 4 else 10
+                    if silence >= end_silence or len(chunks) >= 150:
+                        utterance = np.frombuffer(b"".join(chunks), dtype="<i2").astype(np.float32)/32768
+                        if voiced < 2:
+                            chunks.clear()
+                            voiced = silence = 0
+                            continue
+                        # Auto-normalize quiet microphone speech before feeding Qwen3-ASR.
+                        peak = float(np.max(np.abs(utterance)))
+                        if 0.0003 <= peak < 0.35:
+                            gain = min(100.0, 0.5 / peak)
+                            utterance = np.clip(utterance * gain, -1.0, 1.0)
                         # Each frame is 100 ms. Exclude the silence used to end capture.
-                        return (samples, time.time() - silence * 0.1) if voiced >= 3 else (None, None)
-        return None, None
+                        return utterance, time.time() - silence * 0.1, round(max_rms, 6)
+        return None, None, round(max_rms, 6)
 
     def close(self):
         self.proc.terminate()
@@ -164,9 +235,10 @@ def main():
                 speech_ended_at = None
                 if not audio:
                     audio_input.enable_wake(False)
-                    samples, speech_ended_at = audio_input.capture(float(command.get("timeout", 30)))
+                    samples, speech_ended_at, max_rms = audio_input.capture(
+                        float(command.get("timeout", 30)), use_wake_buffer=command.get("use_wake_buffer", True))
                     if samples is None:
-                        emit("empty")
+                        emit("empty", max_rms=max_rms, threshold=audio_input.effective_threshold())
                         continue
                     audio = (samples, 16000)
                 emit("recognizing")

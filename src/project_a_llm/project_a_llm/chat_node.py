@@ -16,11 +16,12 @@ from std_msgs.msg import String
 from workbench_interfaces.srv import Inventory
 
 from project_a_llm.chat_core import Ollama, run_turn
+from project_a_llm.chat_identity import DEFAULT_ASSISTANT_NAME, correct_self_introduction
 from project_a_llm.chat_voice import VoiceLoop
 from project_a_llm.speaker_identity import DIRECTION_TOPIC, RECOGNITION_TOPIC, IdentityCache, TOPIC
 from project_a_llm.inventory import traditional
 from project_a_llm.workbench_layout import (
-    DELIVERY_GROUP, DELIVERY_LOCATIONS, delivery_mentions, lookup_scope, require_delivery_direction,
+    DELIVERY_GROUP, DELIVERY_LOCATIONS, RETIRED_USER_ID, delivery_mentions, lookup_scope, require_delivery_direction,
 )
 
 
@@ -132,6 +133,8 @@ class ChatNode(Node):
     def new_session(self, actor):
         if not isinstance(actor, str) or len(actor) > 64:
             raise ValueError("user_id 格式錯誤")
+        if actor.strip() == RETIRED_USER_ID:
+            raise ValueError("此使用者已移除，請改用目前登記的身分。")
         with self.lock:
             # Bounded RAM; evict only inactive sessions.
             if len(self.sessions) >= 32:
@@ -144,7 +147,8 @@ class ChatNode(Node):
             sid = str(uuid.uuid4())
             self.sessions[sid] = dict(actor=actor, groups=[], turns=deque(maxlen=20),
                                       busy=False, phase="idle", events=deque(maxlen=300), seq=0,
-                                      bypass_speaker_identity=False)
+                                      bypass_speaker_identity=False, assistant_name=DEFAULT_ASSISTANT_NAME,
+                                      pending_action_text="")
             return sid
 
     def set_identity_override(self, sid, enabled, actor):
@@ -163,6 +167,7 @@ class ChatNode(Node):
                 # Never carry a previous person's task/history into another identity.
                 session['groups'] = []
                 session['speaker_groups'] = {}
+                session['pending_action_text'] = ''
             session['bypass_speaker_identity'] = enabled
             if enabled:
                 session['actor'] = actor
@@ -239,6 +244,7 @@ class ChatNode(Node):
             raise ValueError("think 必須為布林值")
         if not from_voice and self.voice.status["active"]:
             raise ValueError("語音對話進行中；請先停止語音再輸入文字")
+        voice_name = self.voice.snapshot(sid).get("wake_name") if from_voice else None
         with self.lock:
             session = self.sessions[sid]
             if not self.capacity.acquire(blocking=False):
@@ -246,7 +252,8 @@ class ChatNode(Node):
             tid = str(uuid.uuid4())
             session["busy"] = True
             session["phase"] = "準備中"
-            session["turns"].append(dict(turn_id=tid, user=text.strip(), content="", thinking="", error=""))
+            session["turns"].append(dict(turn_id=tid, user=text.strip(), content="", thinking="",
+                error="", assistant_name=voice_name or session["assistant_name"]))
             context = None if session['bypass_speaker_identity'] else self.speaker_context(speech_ended_at)
             session["turns"][-1]["speaker_context"] = context
             session["turns"][-1]["actor"] = context["user_id"] if context is not None else session["actor"]
@@ -273,19 +280,35 @@ class ChatNode(Node):
                 context = dict(context, user_id=actor, profile_id=profile)
                 with self.lock:
                     turn.update(actor=actor, speaker_context=context)
-            from project_a_llm.chat_identity import declaration, resolve
-            name = declaration(text)
+            if actor == RETIRED_USER_ID:
+                actor = ""
+                if context is not None:
+                    context = dict(context, user_id="", status="unregistered")
+                with self.lock:
+                    turn.update(actor=actor, speaker_context=context)
+            from project_a_llm.chat_identity import resolve, split_declaration_and_task
+            name, inline_task = split_declaration_and_task(text)
+            effective_text = text
             identity_reply = None
             if name and context is None:
                 if actor:
-                    identity_reply = '目前對話已使用身分 ' + actor + '。如要切換使用者，請開始新對話並選擇身分。'
+                    if inline_task and resolve(name, [{'user_id': actor, 'name': ''}]) == actor:
+                        effective_text = inline_task
+                    elif not inline_task:
+                        identity_reply = '目前對話已使用身分 ' + actor + '。如要切換使用者，請開始新對話並選擇身分。'
                 else:
-                    data = self.query(dict(action='users', item='', location='', person=''), '', text)
+                    data = self.query(dict(action='users', item='', location='', person=''), '', name)
                     resolved = resolve(name, data['users'])
                     if resolved:
                         with self.lock:
                             session['actor'] = turn['actor'] = actor = resolved
+                            pending_task = session.get('pending_action_text', '')
+                            session['pending_action_text'] = ''
                         emit('identity_resolved', user_id=actor, name=name, source='explicit_manual_declaration')
+                        if inline_task:
+                            effective_text = inline_task
+                        elif pending_task:
+                            effective_text = pending_task
                     else:
                         identity_reply = '找不到唯一符合「' + name + '」的使用者。請說「我是」加上已登記姓名，或在頁面選擇身分；目前未執行搬運。'
             with self.lock:
@@ -294,15 +317,43 @@ class ChatNode(Node):
                     groups = copy.deepcopy(session.setdefault("speaker_groups", {}).get(actor, [])) if actor else []
                 else:
                     groups = copy.deepcopy(session["groups"])
-                # Keep whole tool exchanges; never orphan tool results.
+                # Keep whole tool exchanges; compact bulky fields in older turns to speed up prefill.
+                compacted = []
+                for idx, grp in enumerate(groups):
+                    if idx < len(groups) - 2:
+                        slim_grp = []
+                        for msg in grp:
+                            if msg.get("role") == "tool":
+                                try:
+                                    parsed = json.loads(msg.get("content", "{}"))
+                                    if isinstance(parsed, dict):
+                                        parsed.pop("locations", None)
+                                        parsed.pop("arm", None)
+                                        msg = {**msg, "content": json.dumps(parsed, ensure_ascii=False)}
+                                except ValueError:
+                                    pass
+                            slim_grp.append(msg)
+                        compacted.append(slim_grp)
+                    else:
+                        compacted.append(grp)
+                groups = compacted
                 while groups and len(json.dumps(groups, ensure_ascii=False)) > 10000:
                     groups.pop(0)
                 history = [message for group in groups for message in group]
             emit("turn_start", model=self.model_name, history_turns=len(groups))
+            def turn_emit(kind, **fields):
+                if kind == 'identity_required' and context is None:
+                    with self.lock:
+                        session['pending_action_text'] = effective_text
+                emit(kind, **fields)
             if identity_reply:
                 group = [dict(role='user', content=text), dict(role='assistant', content=identity_reply)]
             else:
-                group = run_turn(self.model, history, text, actor, think, lambda args, actor: self.query(args, actor, text, event_id or tid, emit), emit, voice=from_voice, speaker_context=context)
+                group = run_turn(self.model, history, effective_text, actor, think,
+                    lambda args, actor: self.query(args, actor, effective_text, event_id or tid, turn_emit),
+                    turn_emit, voice=from_voice, speaker_context=context, assistant_name=turn["assistant_name"])
+                if effective_text != text and group and group[0].get("role") == "user":
+                    group[0]["content"] = text
             # Thinking is visible in the monitor but is not replayed as memory.
             for message in group:
                 message.pop("thinking", None)
@@ -339,22 +390,30 @@ class ChatNode(Node):
                     {"utterance_id": event_id, "text": result["message"]}, ensure_ascii=False)))
             self.capacity.release()
 
+    def start_voice(self, sid, think, threshold, keyword, microphone):
+        self.voice.start(sid, think, threshold, keyword, microphone)
+        with self.lock:
+            self.sessions[sid]["assistant_name"] = keyword
+
     def snapshot(self, sid):
         voice = self.voice.snapshot(sid)
         with self.lock:
             session = self.sessions[sid]
+            turns = [{**turn, "content": correct_self_introduction(turn["content"], turn["assistant_name"])}
+                     for turn in session["turns"]]
             return copy.deepcopy(dict(session_id=sid, model=self.model_name, actor=session["actor"],
+                assistant_name=session["assistant_name"],
                 bypass_speaker_identity=session['bypass_speaker_identity'],
                 speaker_observation=self.speaker_context(),
                 speaker_diagnostics=self.speaker_identity.snapshot(source='voice_detect', diagnostic=True),
                 identity_source='manual_override' if session['bypass_speaker_identity'] else
                     'speaker' if self.get_parameter('speaker_source').value != 'manual' else 'manual',
-                busy=session["busy"], phase=session["phase"], turns=list(session["turns"]),
+                busy=session["busy"], phase=session["phase"], turns=turns,
                 events=list(session["events"]), service_ready=self.inventory.service_is_ready(), voice=voice))
 
 
 def make_server(node):
-    page = Path(__file__).with_name("chat.html").read_bytes()
+    page_path = Path(__file__).with_name("chat.html")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -381,7 +440,7 @@ def make_server(node):
                 return self.respond(403, {"error": "僅允許同源本機請求"})
             url = urlsplit(self.path)
             if url.path == "/":
-                return self.respond(200, page, "text/html; charset=utf-8")
+                return self.respond(200, page_path.read_bytes(), "text/html; charset=utf-8")
             if url.path == "/api/state":
                 try:
                     sid = parse_qs(url.query).get("session_id", [""])[0]
@@ -391,6 +450,8 @@ def make_server(node):
             if url.path == '/api/voice/devices':
                 from project_a_llm.jarvis_microphones import microphone_options
                 return self.respond(200, microphone_options())
+            if url.path == '/api/tts':
+                return self.respond(200, node.voice.tts.status())
             self.respond(404, {"error": "Not found"})
 
         def do_POST(self):
@@ -411,6 +472,22 @@ def make_server(node):
                 if self.path == '/api/identity':
                     return self.respond(200, node.set_identity_override(data['session_id'],
                         data.get('bypass_speaker_identity'), data.get('user_id', '')))
+                if self.path == '/api/tts':
+                    from project_a_llm.jarvis_tts import DEFAULT_TTS_SETTINGS, save_tts_settings
+                    action = data.get('action', 'save')
+                    if action == 'save':
+                        save_tts_settings(data.get('settings', {}))
+                        threading.Thread(target=node.voice.tts.warm_up, daemon=True).start()
+                        return self.respond(200, node.voice.tts.status())
+                    if action == 'reset':
+                        save_tts_settings(DEFAULT_TTS_SETTINGS)
+                        threading.Thread(target=node.voice.tts.warm_up, daemon=True).start()
+                        return self.respond(200, node.voice.tts.status())
+                    if action == 'preview':
+                        wav_bytes = node.voice.tts.preview_wav_bytes(
+                            data.get('text', ''), data.get('settings') or None)
+                        return self.respond(200, wav_bytes, 'audio/wav')
+                    raise ValueError('未知 TTS 操作')
                 if self.path == "/api/voice":
                     sid = data["session_id"]
                     if sid not in node.sessions:
@@ -425,8 +502,8 @@ def make_server(node):
                         think = data.get("think", False)
                         if not isinstance(think, bool):
                             raise ValueError("think 必須為布林值")
-                        node.voice.start(sid, think, data.get('wake_threshold'), data.get('wake_name', 'Jarvis'),
-                                         data.get('microphone', ''))
+                        node.start_voice(sid, think, data.get('wake_threshold'),
+                                         data.get('wake_name', DEFAULT_ASSISTANT_NAME), data.get('microphone', ''))
                     else:
                         raise ValueError("未知語音操作")
                     return self.respond(200, {"ok": True})
@@ -453,6 +530,7 @@ def main():
         node.voice.stop_event.set()
         if node.voice.thread:
             node.voice.thread.join(timeout=5)
+        node.voice.tts.close()
         server.shutdown()
         server.server_close()
         node.destroy_node()

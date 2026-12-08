@@ -11,19 +11,27 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+from project_a_arm_node.protocol import (
+    PICK_ALLOWED_LOCATIONS, PLACE_ALLOWED_LOCATIONS, STORAGE_SLOTS, VALID_LOCATIONS, migrate_inventory_positions,
+)
+from project_a_arm_node.workbench_db import (
+    STORAGE_ZONE_COLUMN, create_tables, ensure_locations, seed_objects, seed_workbench,
+)
 from project_a_llm.workbench_layout import (
     DELIVERY_GROUP, DELIVERY_LOCATIONS, DEMO_OBJECTS, DEMO_USERS, LOCATION_PATTERN,
-    LEGACY_STORAGE_LOCATIONS, LOCATION_ROWS, STORAGE_PATTERN, STORAGE_ZONES, TEMPORARY_LOCATIONS, WORKTOP,
+    MODEL_WORKBENCH_CONTEXT, QUERY_LOCATION_IDS, RETIRED_USER_ID, STORAGE_PATTERN, STORAGE_ZONES,
+    TEMPORARY_LOCATIONS, WORKTOP,
     delivery_mentions, lookup_scope, require_delivery_direction,
 )
 
 ACTIONS = ["move", "objects", "users", "status", "clarify", "set_home", "restore", "tidy", "place"]
 SCHEMA = {
     "type": "object",
+    "additionalProperties": False,
     "properties": {
         "action": {"type": "string", "enum": ACTIONS},
         "item": {"type": "string"},
-        "location": {"type": "string"},
+        "location": {"type": "string", "enum": list(QUERY_LOCATION_IDS)},
         "person": {"type": "string"},
     },
     "required": ["action", "item", "location", "person"],
@@ -41,6 +49,29 @@ def traditional(text):
     return result.stdout
 
 
+SOURCE_MODIFIER_RE = re.compile(
+    rf"^(?:從)?(?:{LOCATION_PATTERN})的", re.I
+)
+
+
+def _clean_item_phrase(raw: str) -> str:
+    cleaned = raw.strip().removeprefix("我的")
+    cleaned = SOURCE_MODIFIER_RE.sub("", cleaned).removeprefix("我的")
+    cleaned = re.sub(r"(?:都|一起|全部|全|通通)$", "", cleaned).strip()
+    return cleaned
+
+
+def split_items(item: str) -> list[str]:
+    raw = item.strip()
+    if not raw:
+        return []
+    if not re.search(r"(?:以及|和|跟|與|及|、|，|,)", raw):
+        cleaned = _clean_item_phrase(raw)
+        return [cleaned] if cleaned else []
+    parts = [_clean_item_phrase(p) for p in re.split(r"(?:以及|和|跟|與|及|、|，|,)", raw)]
+    return [p for p in parts if p]
+
+
 def storage_command(text):
     """Recognize explicit home rules before model interpretation."""
     phrase = re.sub(r"\s+", "", text).rstrip("。！")
@@ -55,34 +86,35 @@ def storage_command(text):
         for form in forms:
             match = re.fullmatch(form, phrase)
             if match:
-                name = match["item"].removeprefix("我的")
-                return dict(action="set_home", item=name, location=match[2],
+                name = _clean_item_phrase(match["item"])
+                return dict(action="set_home", item=name, location=lookup_scope(match[2]),
                             person="@me" if "我的" in phrase else "")
-        if re.fullmatch(r"(請)?(幫我)?(清理|整理|清空)(工作[台檯])?桌面", phrase):
-            return dict(action="tidy", item="", location="", person="")
-        match = re.fullmatch(item + r"(?:拿去|拿到|放到|放在|放回|放進|搬到|移到|送到|送去)" + location, phrase)
+        if re.fullmatch(r"(請)?(幫我)?(清理|整理|清空)(我的)?(工作[台檯])?桌面(上的東西|物品)?", phrase):
+            return dict(action="tidy", item="", location="", person="@me" if "我的" in phrase else "")
+        match = re.fullmatch(item + r"(?:拿去|拿到|放到|放在|放回|放進|放|搬到|移到|送到|送去|擺在|擺到|交到)" + location, phrase)
         if match:
-            return dict(action="place", item=match["item"].removeprefix("我的"),
-                        location=match[2], person="@me" if "我的" in phrase else "")
+            return dict(action="place", item=_clean_item_phrase(match["item"]),
+                        location=lookup_scope(match[2]), person="@me" if "我的" in phrase else "")
         match = re.fullmatch(item + r"(?:歸位|放回原位|放回原處)", phrase)
         if match:
-            return dict(action="restore", item=match["item"].removeprefix("我的"),
+            return dict(action="restore", item=_clean_item_phrase(match["item"]),
                         location="", person="@me" if "我的" in phrase else "")
     return None
 
 
 def pickup_command(text):
     phrase = re.sub(r"\s+", "", text).rstrip("。！")
-    prefix = r"(?:我想要|我想|我要)?(?:請)?(?:幫我)?(?:拿取|拿一下|拿)"
+    prefix = r"(?:我想要|我想|我要)?(?:請)?(?:幫我)?(?:從" + STORAGE_PATTERN + r")?(?:拿取|拿一下|拿)"
     target = rf"(?:送|放|拿|移)?(?:去|到|至)((?i:{LOCATION_PATTERN}))(?:交付)?"
     match = re.fullmatch(prefix + r"(我的)?([^，。？！?]+?)(?:[，,]?" + target + r")?", phrase)
     if not match:
         return None
-    mine, name, location = match.groups()
-    if re.search(r"不要|別|然後|或|送到|放到|拿去|[，,]", name):
+    mine, raw_name, location = match.groups()
+    name = _clean_item_phrase(raw_name)
+    if not name or re.search(r"不要|別|然後|或|送到|放到|拿去|[，,]", name):
         return None
-    return dict(action="place" if location else "pick", item=name, location=location or "",
-                person="@me" if mine else "")
+    return dict(action="place" if location else "pick", item=name, location=lookup_scope(location or ""),
+                person="@me" if (mine or "我的" in raw_name) else "")
 
 
 def interpret(text, model, *, allow_pick=False):
@@ -93,11 +125,11 @@ def interpret(text, model, *, allow_pick=False):
     prompt = (
         "你解析單一工作台資料庫指令。明確要求登記或修改位置才用 move。"
         "將物品放到指定位置用 place，工具歸位用 restore，清理桌面用 tidy，修改預設收納規則用 set_home。"
-        "想知道某處有什麼、是否為空，以及物品在哪裡，都用 objects。查地點內容時 location 填原句的地點，item 留空；詢問某物在哪時 item 填物品，location 留空。查使用者資料用 users；"
+        "想知道某處有什麼、是否為空，以及物品在哪裡，都用 objects。查地點內容時 location 填對應的位置 ID 或查詢群組，item 留空；詢問某物在哪時 item 填物品，location 留空。查使用者資料用 users；"
         "查整體資料庫現況用 status；不明、複合、假設或否定指令用 clarify。"
-        "A/B/C 是各自可收納多件物品的區域。交付目的地須明確指定左交付區、前交付區或右交付區。"
-        "item 是物品名稱或 ID；location 是新位置；person 是指定的使用者名稱或 ID，"
-        "「我」填 @me。各欄用原句中的確切文字，不含動詞和所有格。不適用填空字串。"
+        "item 是物品名稱或 ID，person 是指定的使用者名稱或 ID，「我」填 @me。"
+        "item 和 person 依原句辨認，不含動詞和所有格。用精確位置 ID 表示寫入目的地，不適用的欄位填空字串。"
+        + MODEL_WORKBENCH_CONTEXT
     )
     schema = SCHEMA
     if allow_pick:
@@ -105,32 +137,29 @@ def interpret(text, model, *, allow_pick=False):
             "type": "string", "enum": [*ACTIONS, "pick"]}}}
         prompt += ("明確要求機械手臂拿取物品，例如「幫我拿我的筆」，action 必須填 pick，"
                    "item 填筆，person 填 @me，location 留空。單純詢問位置仍用 objects。")
-    payload = dict(model=model, stream=False, think=False, format=schema,
-                   options={"temperature": 0}, messages=[
-                       {"role": "system", "content": prompt},
-                       {"role": "user", "content": "把R02的位置更新為收納盒"},
-                       {"role": "assistant", "content": json.dumps(dict(
-                           action="move", item="R02", location="收納盒", person=""), ensure_ascii=False)},
-                       {"role": "user", "content": "我的尺在哪裡"},
-                       {"role": "assistant", "content": json.dumps(dict(
-                           action="objects", item="尺", location="", person="@me"), ensure_ascii=False)},
-                       {"role": "user", "content": "桌上現在擺了哪些工具"},
-                       {"role": "assistant", "content": '{"action":"objects","item":"","location":"桌上","person":""}'},
-                       {"role": "user", "content": "工具箱B裡面有什麼"},
-                       {"role": "assistant", "content": '{"action":"objects","item":"","location":"工具箱B","person":""}'},
-                       {"role": "user", "content": "查看小安的使用者資料"},
-                       {"role": "assistant", "content": json.dumps(dict(
-                           action="users", item="", location="", person="小安"), ensure_ascii=False)},
-                       {"role": "user", "content": "顯示資料庫現況"},
-                       {"role": "assistant", "content": json.dumps(dict(
-                           action="status", item="", location="", person=""))},
-                       {"role": "user", "content": text}])
+    obj, name, _, _ = DEMO_OBJECTS[0]
+    user_name = DEMO_USERS[0][1]
+    zone = STORAGE_ZONES[-1]
+    examples = [
+        (f"將 {obj} 的位置登記為桌面", "move", obj, WORKTOP, ""),
+        (f"我的{name}在哪裡", "objects", name, "", "@me"),
+        ("桌上現在擺了哪些工具", "objects", "", WORKTOP, ""),
+        (f"工具箱{zone}裡面有什麼", "objects", "", zone, ""),
+        (f"查看{user_name}的使用者資料", "users", "", "", user_name),
+        ("顯示資料庫現況", "status", "", "", ""),
+    ]
     if allow_pick:
-        payload["messages"][-1:-1] = [
-            {"role": "user", "content": "請幫我拿我的尺"},
-            {"role": "assistant", "content": json.dumps(dict(
-                action="pick", item="尺", location="", person="@me"), ensure_ascii=False)},
-        ]
+        examples.append((f"請幫我拿我的{name}", "pick", name, "", "@me"))
+    messages = [{"role": "system", "content": prompt}]
+    for utterance, action, item, location, person in examples:
+        messages.extend((
+            {"role": "user", "content": utterance},
+            {"role": "assistant", "content": json.dumps(
+                dict(action=action, item=item, location=location, person=person), ensure_ascii=False)},
+        ))
+    messages.append({"role": "user", "content": text})
+    payload = dict(model=model, stream=False, think=False, format=schema,
+                   options={"temperature": 0}, messages=messages)
     return ollama_json(payload)
 
 
@@ -147,63 +176,46 @@ def initialize(db):
     db.execute("PRAGMA foreign_keys=ON")
     with db:
         db.execute("BEGIN IMMEDIATE")
-        db.execute("""CREATE TABLE IF NOT EXISTS users (
-                   user_id TEXT PRIMARY KEY, name TEXT NOT NULL,
-                   storage_zone TEXT CHECK(storage_zone IN ('A', 'B', 'C')))""")
+        create_tables(db)
         if "storage_zone" not in {r[1] for r in db.execute("PRAGMA table_info(users)")}:
-            db.execute("ALTER TABLE users ADD COLUMN storage_zone TEXT CHECK(storage_zone IN ('A', 'B', 'C'))")
+            db.execute(f"ALTER TABLE users ADD COLUMN storage_zone {STORAGE_ZONE_COLUMN}")
         existing_users = {r[0] for r in db.execute("SELECT user_id FROM users")}
-        if {"U_A", "U_B"} <= existing_users:
-            db.execute("INSERT OR IGNORE INTO users (user_id,name,storage_zone) VALUES (?,?,?)", DEMO_USERS[2])
         db.executemany("UPDATE users SET storage_zone=? WHERE user_id=? AND storage_zone IS NULL",
                        [(zone, uid) for uid, _, zone in DEMO_USERS])
-        db.execute("""CREATE TABLE IF NOT EXISTS objects (
-                   object_id TEXT PRIMARY KEY, name TEXT NOT NULL,
-                   owner TEXT NOT NULL REFERENCES users(user_id), location TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS locations (
-                   location TEXT PRIMARY KEY, zone TEXT NOT NULL, capacity INTEGER)""")
-        db.executemany("INSERT OR IGNORE INTO locations VALUES (?,?,?)", LOCATION_ROWS)
-        db.executemany("UPDATE locations SET zone=location, capacity=NULL WHERE location=?",
-                       [(zone,) for zone in STORAGE_ZONES])
+        db.execute("UPDATE users SET name='員工A' WHERE user_id='U_A' AND name='小安'")
+        db.execute("UPDATE users SET name='員工B' WHERE user_id='U_B' AND name='小林'")
+        ensure_locations(db)
         if "home_location" not in {r[1] for r in db.execute("PRAGMA table_info(objects)")}:
             db.execute("ALTER TABLE objects ADD COLUMN home_location TEXT REFERENCES locations(location)")
             db.executemany("UPDATE objects SET home_location=? WHERE object_id=?",
                            [(zone, oid) for oid, _, _, zone in DEMO_OBJECTS])
-        upgraded_storage = False
-        for old, zone in LEGACY_STORAGE_LOCATIONS.items():
-            db.execute("UPDATE objects SET location=? WHERE location=?", (zone, old))
-            db.execute("UPDATE objects SET home_location=? WHERE home_location=?", (zone, old))
-            deleted = db.execute("DELETE FROM locations WHERE location=?", (old,)).rowcount
-            upgraded_storage = upgraded_storage or bool(deleted)
-        if upgraded_storage and {"U_A", "U_B"} <= existing_users:
-            calculator = DEMO_OBJECTS[-1]
-            db.execute("""INSERT OR IGNORE INTO objects
-                       (object_id,name,owner,location,home_location)
-                       SELECT ?,?,?,?,? WHERE NOT EXISTS (
-                           SELECT 1 FROM objects WHERE owner=? AND name=?)""",
-                       (*calculator, calculator[-1], calculator[2], calculator[1]))
-        db.execute("UPDATE objects SET location=? WHERE location=?", (DELIVERY_LOCATIONS[1], DELIVERY_GROUP))
-        db.execute("UPDATE objects SET home_location=NULL WHERE home_location=?", (DELIVERY_GROUP,))
-        db.execute("DELETE FROM locations WHERE location=?", (DELIVERY_GROUP,))
-
-
-def seed_objects(db):
-    db.executemany("INSERT INTO objects (object_id,name,owner,location,home_location) VALUES (?,?,?,?,?)",
-                   [(*obj, obj[-1]) for obj in DEMO_OBJECTS])
+        if RETIRED_USER_ID in existing_users:
+            if db.execute("SELECT 1 FROM objects WHERE owner=? LIMIT 1", (RETIRED_USER_ID,)).fetchone():
+                db.execute("INSERT OR IGNORE INTO users (user_id,name,storage_zone) VALUES (?,?,?)", DEMO_USERS[1])
+                db.execute("UPDATE objects SET owner='U_B' WHERE owner=?", (RETIRED_USER_ID,))
+            db.execute("DELETE FROM users WHERE user_id=?", (RETIRED_USER_ID,))
+        db.execute("UPDATE users SET storage_zone=NULL WHERE storage_zone='C'")
+        records = db.execute("SELECT object_id,location,home_location FROM objects").fetchall()
+        migrated = migrate_inventory_positions(records)
+        db.executemany("UPDATE objects SET location=?, home_location=? WHERE object_id=?", [
+            result for original, result in zip(records, migrated)
+            if (original[1], original[2]) != result[:2]
+        ])
+        markers = ",".join("?" for _ in VALID_LOCATIONS)
+        db.execute(f"DELETE FROM locations WHERE location NOT IN ({markers})", VALID_LOCATIONS)
 
 
 def destination(db, requested, obj):
     name = lookup_scope(requested)
-    if name == DELIVERY_GROUP:
-        raise ValueError("請明確指定左交付區、前交付區或右交付區。")
-    if name not in (*STORAGE_ZONES, *TEMPORARY_LOCATIONS):
-        name = requested
+    if name in (DELIVERY_GROUP, "前交付區"):
+        raise ValueError("請明確指定左交付區或右交付區。")
+    if name not in VALID_LOCATIONS:
+        raise ValueError("請指定確切位置，例如 A1、B4、Workbrench、Place_L 或 Place_R。")
     slots = db.execute("""SELECT l.location FROM locations l
-        WHERE (l.location=? OR l.zone=?) AND (l.capacity IS NULL OR
+        WHERE l.location=? AND (l.capacity IS NULL OR
         (SELECT count(*) FROM objects o WHERE o.location=l.location
          AND o.object_id<>?) < l.capacity)
-        ORDER BY (l.location=?) DESC, l.location""",
-        (name, name, obj["object_id"], obj["location"])).fetchall()
+        """, (name, obj["object_id"])).fetchall()
     if not slots:
         raise ValueError("位置不存在或儲位已滿，請選擇其他位置。")
     return slots[0][0]
@@ -228,32 +240,54 @@ def execute(db, command, text, actor):
         if location not in text and scope not in mentions:
             raise ValueError("請確認要查詢的位置。")
     location_confirmed = (not location or location in text or
-                          scope in (*STORAGE_ZONES, *DELIVERY_LOCATIONS) and scope in mentions)
-    if (item and item not in text) or (action != "objects" and not location_confirmed):
+                          scope in (*STORAGE_ZONES, *VALID_LOCATIONS) and scope in mentions)
+    item_list = split_items(item) if action in ("pick", "place", "restore", "objects") else ([item] if item else [])
+    if (item_list and any(part not in text for part in item_list)) or (action != "objects" and not location_confirmed):
         raise ValueError("無法從原句確認物品或位置。")
     if person == "@me":
         if "我" not in text or not actor:
             raise ValueError("查詢自己的資料時請設定 --user-id。")
         person = actor
-    elif person and person not in text:
+    elif person and re.sub(r"\s+", "", person).upper() not in re.sub(r"\s+", "", text).upper():
         raise ValueError("無法確認使用者。")
+    person_key = re.sub(r"\s+", "", person).upper()
     users = rows(db.execute(
-        "SELECT * FROM users WHERE ?='' OR user_id=? OR name=? ORDER BY user_id",
-        (person, person, person)))
+        "SELECT * FROM users WHERE ?='' OR REPLACE(UPPER(user_id),' ','')=? OR REPLACE(UPPER(name),' ','')=? ORDER BY user_id",
+        (person_key, person_key, person_key)))
     if action == "users":
         return {"users": users}
     if action == "set_home":
         parsed = storage_command(text)
         if not parsed or {**parsed, "location": lookup_scope(parsed["location"])} != {**command, "location": scope}:
-            raise ValueError("變更規則請明確指定，例如：把尺的預設位置改為 B 區。")
+            raise ValueError("變更規則請明確指定，例如：把立可帶的預設位置改為 B3。")
     if action in ("move", "set_home") and (not item or not location):
         raise ValueError("更新需要物品名稱或 ID，以及新位置。")
     if action in ("move", "set_home", "restore", "tidy", "place", "pick"):
+        if actor == RETIRED_USER_ID:
+            raise ValueError("此使用者已移除，請改用目前登記的身分。")
         db.execute("BEGIN IMMEDIATE")
-    objects = rows(db.execute("""
-        SELECT o.* FROM objects o JOIN users u ON u.user_id=o.owner
-        WHERE (?='' OR o.object_id=? OR o.name=?) AND (?='' OR u.user_id=? OR u.name=?)
-        ORDER BY o.object_id""", (item, item, item, person, person, person)))
+    if len(item_list) > 1:
+        objects = []
+        seen_ids = set()
+        for part in item_list:
+            matched = rows(db.execute("""
+                SELECT o.* FROM objects o JOIN users u ON u.user_id=o.owner
+                WHERE (o.object_id=? OR o.name=?) AND (?='' OR u.user_id=? OR u.name=?)
+                ORDER BY o.object_id""", (part, part, person, person, person)))
+            if action in ("pick", "place", "restore") and len(matched) != 1:
+                if action == "pick":
+                    return {"clarification": f"請指定唯一的物品名稱或編號（無法確認「{part}」）。"}
+                raise ValueError(f"請說明唯一的物品名稱或編號（無法確認「{part}」）。")
+            for row in matched:
+                if row["object_id"] not in seen_ids:
+                    seen_ids.add(row["object_id"])
+                    objects.append(row)
+    else:
+        single_item = item_list[0] if item_list else item
+        objects = rows(db.execute("""
+            SELECT o.* FROM objects o JOIN users u ON u.user_id=o.owner
+            WHERE (?='' OR o.object_id=? OR o.name=?) AND (?='' OR u.user_id=? OR u.name=?)
+            ORDER BY o.object_id""", (single_item, single_item, single_item, person, person, person)))
     if action == "objects" and location:
         slots = set(DELIVERY_LOCATIONS) if scope == DELIVERY_GROUP else {r[0] for r in db.execute(
             "SELECT location FROM locations WHERE location=? OR zone=?", (scope, scope))}
@@ -281,11 +315,13 @@ def execute(db, command, text, actor):
     if action in ("restore", "tidy", "place", "pick"):
         if location and action != "place":
             raise ValueError("歸位目的地由已登記的預設位置決定。")
-        if action == "pick" and (not item or len(objects) != 1):
+        expected_count = max(1, len(item_list))
+        if action == "pick" and (not item_list or len(objects) != expected_count):
             return {"clarification": "請指定唯一的物品名稱或編號。"}
-        if action in ("place", "restore", "pick") and (not item or len(objects) != 1):
+        if action in ("place", "restore", "pick") and (not item_list or len(objects) != expected_count):
             raise ValueError("請說明要歸位的物品名稱或編號。")
         tasks = []
+        store_ids = []
         for obj in objects:
             if action == "tidy" and obj["location"] != WORKTOP:
                 continue
@@ -300,25 +336,61 @@ def execute(db, command, text, actor):
             elif action == "place":
                 require_delivery_direction(scope, text)
                 target = destination(db, location, obj)
-                if target not in (home, *TEMPORARY_LOCATIONS):
-                    raise ValueError(f"禁止放置：{obj['name']} 的預設位置是 {home}。")
+                if target in STORAGE_SLOTS:
+                    if obj["location"] == WORKTOP and target == home:
+                        tasks.append(dict(object_id=obj["object_id"], source_location=WORKTOP, target_location=target))
+                        store_ids.append(obj["object_id"])
+                        continue
+                    raise ValueError(
+                        f"禁止放置：place 僅限工作區（Workbrench）或左右交付區（Place_L、Place_R）；"
+                        f"{obj['name']} 的預設儲位是 {home}，如需轉交請放到左／右交付區，如需回收工作區物品請用歸位。"
+                    )
+                if target not in PLACE_ALLOWED_LOCATIONS:
+                    raise ValueError("放置目的地僅限工作區（Workbrench）、左交付區（Place_L）或右交付區（Place_R）。")
             else:
                 if not home:
                     raise ValueError("物品尚未設定預設位置。")
+                if action == "restore":
+                    if obj["location"] in DELIVERY_LOCATIONS:
+                        raise ValueError(f"{obj['name']} 目前在交付區（{obj['location']}），store 僅回收工作區上的物品。")
+                    if obj["location"] in STORAGE_SLOTS and obj["location"] != home:
+                        raise ValueError(f"{obj['name']} 目前在儲位 {obj['location']}，不在工作區。")
+                    if obj["location"] == "UNKNOWN":
+                        store_ids.append(obj["object_id"])
+                        continue
                 target = destination(db, home, obj)
             if obj["location"] != target:
+                if action in ("pick", "place"):
+                    if obj["location"] == WORKTOP:
+                        raise ValueError(
+                            f"{obj['name']} 目前已在工作區（回收區），不支援從工作區夾取至其他位置；"
+                            f"僅支援歸位放回預設儲位 {home}。"
+                        )
+                    if obj["location"] in DELIVERY_LOCATIONS:
+                        raise ValueError(f"{obj['name']} 目前在交付區（{obj['location']}），無法由手臂夾取。")
+                    if obj["location"] not in PICK_ALLOWED_LOCATIONS:
+                        raise ValueError(f"請先確認 {obj['name']} 的實際儲位。")
+                elif obj["location"] not in VALID_LOCATIONS:
+                    raise ValueError(f"請先確認 {obj['name']} 的實際位置。")
                 tasks.append(dict(object_id=obj["object_id"], source_location=obj["location"],
                                   target_location=target))
-        return {"tasks": tasks}
+                if action == "restore":
+                    store_ids.append(obj["object_id"])
+        out = {"tasks": tasks}
+        if action == "tidy":
+            out["store_request"] = {
+                "command": "store",
+                "object_ids": [o["object_id"] for o in objects] if person else [],
+            }
+        elif store_ids:
+            out["store_request"] = {"command": "store", "object_ids": store_ids}
+        return out
     if action == "move":
         if len(objects) != 1:
             raise ValueError("找不到唯一物品，請指定正確的物品 ID。")
         obj = objects[0]
         home = obj["home_location"]
         require_delivery_direction(scope, text)
-        zone = db.execute("SELECT zone FROM locations WHERE location=?", (home,)).fetchone()
-        if zone and scope == zone[0]:
-            location = home
         location = destination(db, location, obj)
         if location not in (home, *TEMPORARY_LOCATIONS):
             raise ValueError(f"禁止放置：{obj['name']} 的預設位置是 {home}，請先明確變更預設位置。")
@@ -352,8 +424,7 @@ def main():
                 db.execute("BEGIN IMMEDIATE")
                 if db.execute("SELECT count(*) FROM users").fetchone()[0]:
                     raise ValueError("資料庫已有使用者，未匯入示範資料。")
-                db.executemany("INSERT INTO users (user_id,name,storage_zone) VALUES (?,?,?)", DEMO_USERS)
-                seed_objects(db)
+                seed_workbench(db)
                 db.commit()
             result = execute(db, interpret(args.text, args.model), args.text, args.user_id
                              ) if args.text else {"database": str(args.db)}

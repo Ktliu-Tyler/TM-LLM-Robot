@@ -1,8 +1,8 @@
 # Project A 現行節點完整架構與流程
 
-更新於 2026-11-30。依本機工作區原始碼整理。對接格式見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。本檔內含 Mermaid 總圖、節點職責、時序與部署說明。
+更新於 2026-12-01。依本機工作區原始碼整理。對接格式見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。本檔內含 Mermaid 總圖、節點職責、時序與部署說明。
 
-三個可收納多件物品的 A／B／C 區及交付流程驗收見 [三區多物品驗收紀錄](ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。可下載 [現行架構 SVG](JARVIS_ARCHITECTURE.svg) 或 [PNG](JARVIS_ARCHITECTURE.png)。
+可收納多件物品的 A／B 兩區及交付流程驗收見 [兩區兩位使用者驗收](ARM_CHAT_INTEGRATION.md#兩區兩位使用者驗收)。可下載 [現行架構 SVG](JARVIS_ARCHITECTURE.svg) 或 [PNG](JARVIS_ARCHITECTURE.png)。
 
 ## 1. 全系統總圖
 
@@ -143,7 +143,7 @@ flowchart TB
 
 ## 2. 節點職責與啟動入口
 
-共同啟動格式：`ros2 run project_a_llm <入口>`。所有 ROS 節點須使用相同 ROS_DOMAIN_ID。
+Project A 的 Python 節點使用 `ros2 run project_a_llm <入口>`。真實聲紋從兄弟套件執行 `ros2 run voice_detect_node speaker_identity`。控制室將它標成 `voice_detect`。互通節點須使用同一個 ROS_DOMAIN_ID。各入口及原始碼見[現行程式索引](CURRENT_WORKSPACE.md#節點入口與檔案)。
 
 | 入口 / ROS 節點 | 接收內容 | 處理與輸出 |
 | --- | --- | --- |
@@ -151,7 +151,7 @@ flowchart TB
 | mock_speech / workbench_mock_speech | test/utterance | 檢查 ID 與文字後原樣轉發 agent/input，不做 ASR |
 | microphone / workbench_microphone | Windows 音訊、Enter 或管理端錄音要求、可選 WAV | Qwen3-ASR-1.7B → ICU 繁體化 → agent/input；與聲紋獨立 |
 | mock_speaker / mock_speaker_identity | ROS 參數 user_id、location、azimuth_deg | 每 0.5 秒發布模擬聲紋與方位；目前不接收音訊 |
-| voice_detect / speaker_identity | Windows 麥克風、本機 profile | 管理 Windows worker，發布 identity、recognition、direction。缺少方位仍會發布身分 |
+| voice_detect_node speaker_identity / speaker_identity | Windows 麥克風、本機 profile | 管理 Windows worker，發布 identity、recognition、direction。缺少方位仍會發布身分 |
 | chat / workbench_chat | agent/input、identity、HTTP 8767、內部 Jarvis ASR 文字 | 結合對話記憶、當輪身分、方向與文字；Ollama 工具循環、Inventory、手臂派送、結果與 trace |
 | agent / workbench_agent | agent/input | 舊版句型／Qwen 工具選擇，單次 Inventory 查詢或動作；結果、語音與手臂命令。不消費聲紋 Topic |
 | state / workbench_state | Inventory Service、可選 arm/v1/event 與 state | 查詢、規劃、發布快照；3D 連動時依里程碑更新位置及持久任務帳本、回報 arm_result；舊即時模擬直接更新位置 |
@@ -253,7 +253,7 @@ sequenceDiagram
   end
 ```
 
-`set_home` 只改預設收納位置，`move` 只改目前登記位置，兩者不是搬運指令。`place` 可放預設位置、工作檯桌面、左交付區、前交付區或右交付區；`pick` 預設拿到工作檯桌面；`restore` 回各自預設位置；`tidy` 只處理工作檯桌面上的物品。收納區 A／B／C 分屬 U_A／U_B／U_C，位置與通訊格式見 [節點 API](NODE_API_CONTRACTS.md#位置與使用者)。
+`set_home` 只改預設收納位置，`move` 只改目前登記位置，兩者不是搬運指令。`place` 可放原始儲位、Workbrench、Place_L 或 Place_R；`pick` 預設拿到 Workbrench；`restore` 回當前資料庫登記的 home_location；`tidy` 只處理 Workbrench 上的物品。節點共用[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)與[預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。
 
 一般模式的「已派送」不代表完成。主要的 3D 連動模式已有 v1 狀態、失敗、取消與急停回報，以及資料庫確認；仍使用 JSON Topic，沒有 ROS Action server，也沒有實體感測驗證。取放失敗、持物及位置不確定的處理見 [ARM_CHAT_INTEGRATION.md](ARM_CHAT_INTEGRATION.md)。
 

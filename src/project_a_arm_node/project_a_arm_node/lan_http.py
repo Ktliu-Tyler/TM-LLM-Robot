@@ -182,7 +182,8 @@ def create_lan_http_server(
                 return self._respond(200, panel_bytes, "text/html; charset=utf-8")
 
             if path == INVENTORY_PATH and inventory_get is not None:
-                return self._respond(200, {"objects": inventory_get("")})
+                oid = (query.get("object_id", [""])[0] or "").strip()
+                return self._respond(200, {"objects": inventory_get(oid)})
 
             if path == "/api/arm/v1/health":
                 state = hub.latest_state or {}

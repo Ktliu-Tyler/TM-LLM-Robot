@@ -10,7 +10,14 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 from project_a_arm_node.lan_http import LanEventHub, create_lan_http_server
-from project_a_arm_node.protocol import PREFIX, ProtocolError, SCHEMA_VERSION, validate_message
+from project_a_arm_node.protocol import (
+    IMMEDIATE_STOP_CONTROLS,
+    PREFIX,
+    ProtocolError,
+    SCHEMA_VERSION,
+    VALID_LOCATIONS,
+    validate_message,
+)
 from project_a_arm_node.workbench_link import TOPIC, WorkbenchLink
 
 
@@ -24,21 +31,27 @@ class ArmLanGatewayNode(Node):
         self.auth_token = str(self.declare_parameter("auth_token", "").value)
         self.allow_public_ip = bool(self.declare_parameter("allow_public_ip", False).value)
         self.ack_timeout_sec = float(self.declare_parameter("ack_timeout_sec", 2.0).value)
-        enable_workbench = self.declare_parameter("enable_workbench", False).value
-        allow_motion = self.declare_parameter("allow_motion_authorization", False).value
-        self.workbench = None
-        if allow_motion and (not enable_workbench or not self.auth_token):
+        self.enable_workbench = bool(self.declare_parameter("enable_workbench", False).value)
+        allow_motion = bool(self.declare_parameter("allow_motion_authorization", False).value)
+        if allow_motion and (not self.enable_workbench or not self.auth_token):
             raise ValueError("Physical authorization requires enable_workbench and auth_token")
-        if enable_workbench:
+        self.workbench_state = self.create_publisher(
+            String, TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        )
+        self.workbench = WorkbenchLink(
+            self.publish_inventory,
+            allow_motion=allow_motion,
+            seed_default=not self.enable_workbench,
+        )
+        if self.enable_workbench:
             from workbench_interfaces.srv import ArmAuthorize, Inventory
 
-            self.workbench_state = self.create_publisher(
-                String, TOPIC, QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-            )
-            self.workbench = WorkbenchLink(self.publish_inventory, allow_motion)
             self.create_service(Inventory, "/project_a/workbench/inventory", self.workbench.inventory_service)
-            self.create_service(ArmAuthorize, "/project_a/workbench/arm_authorize",
-                                self.workbench.authorization_service)
+            self.create_service(
+                ArmAuthorize,
+                "/project_a/workbench/arm_authorize",
+                self.workbench.authorization_service,
+            )
 
         self.hub = LanEventHub()
         self.started_wall = time.time()
@@ -82,7 +95,10 @@ class ArmLanGatewayNode(Node):
         if not isinstance(rid, str):
             rid = ""
         try:
-            validated = validate_message(raw, control=control, allow_retrieve=self.workbench is not None)
+            validated = validate_message(raw, control=control, allow_retrieve=self.enable_workbench)
+            for key in ("source_location", "target_location"):
+                if key in validated and validated[key] not in VALID_LOCATIONS:
+                    raise ProtocolError("UNKNOWN_LOCATION", validated[key])
         except ProtocolError as err:
             return 409, {
                 "schema_version": SCHEMA_VERSION,
@@ -96,7 +112,7 @@ class ArmLanGatewayNode(Node):
         topic_name = PREFIX + ("/control" if control else "/command")
         if pub.get_subscription_count() == 0:
             reason = f"No ROS 2 arm node subscribed to {topic_name}"
-        elif validated["command"] != "emergency_stop" and not self.hub.executor_online():
+        elif validated["command"] not in IMMEDIATE_STOP_CONTROLS and not self.hub.executor_online():
             reason = "No fresh Arm API v1 state heartbeat from the ROS 2 executor"
         else:
             reason = None
@@ -112,9 +128,9 @@ class ArmLanGatewayNode(Node):
                 "terminal": True,
             }
 
-        if self.workbench and not control:
+        if self.enable_workbench and not control:
             try:
-                self.workbench.reserve(validated, self.hub.latest_state or {})
+                validated = self.workbench.reserve(validated, self.hub.latest_state or {})
             except ValueError as err:
                 return 409, {
                     "schema_version": SCHEMA_VERSION,

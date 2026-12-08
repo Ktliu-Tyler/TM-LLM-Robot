@@ -3,6 +3,7 @@ import copy
 import math
 import time
 import uuid
+from collections import Counter
 
 SCHEMA_VERSION = "1.0"
 PREFIX = "/project_a/arm/v1"
@@ -10,53 +11,106 @@ LEGACY_COMMAND_TOPIC = "/project_a/arm/command"
 
 STORAGE_ZONES = ("A", "B")
 STORAGE_SLOTS = tuple(f"{zone}{number}" for zone in STORAGE_ZONES for number in range(1, 5))
-WORKTOP = "工作檯桌面"
-DELIVERY_LOCATIONS = ("左交付區", "前交付區", "右交付區")
+WORKTOP = "Workbrench"
+DELIVERY_LOCATIONS = ("Place_L", "Place_R")
+PICK_ALLOWED_LOCATIONS = STORAGE_SLOTS
+PLACE_ALLOWED_LOCATIONS = (WORKTOP, *DELIVERY_LOCATIONS)
+STORE_SOURCE_LOCATION = WORKTOP
+STORE_ALLOWED_TARGETS = STORAGE_SLOTS
 TEAM_LOCATIONS = (*STORAGE_SLOTS, WORKTOP, *DELIVERY_LOCATIONS)
-VALID_LOCATIONS = (*STORAGE_ZONES, *TEAM_LOCATIONS)
+VALID_LOCATIONS = TEAM_LOCATIONS
+LOCATION_ROWS = tuple(
+    (location, location[0], 1) if location in STORAGE_SLOTS else (location, location, None)
+    for location in VALID_LOCATIONS
+)
+LEGACY_POSITION_ALIASES = {
+    "工作檯桌面": WORKTOP, "工作台桌面": WORKTOP,
+    "左交付區": DELIVERY_LOCATIONS[0], "右交付區": DELIVERY_LOCATIONS[1],
+}
 
 DEFAULT_LOCATION_COORDS_M = {
-    "A": [-0.22, 0.38, 0.04],
-    "B": [0.22, 0.38, 0.04],
-    "工作檯桌面": [0.0, -0.21, 0.04],
-    "左交付區": [-0.55, -0.12, 0.04],
-    "前交付區": [0.0, -0.51, 0.04],
-    "右交付區": [0.55, -0.12, 0.04],
+    WORKTOP: [0.0, -0.21, 0.04],
+    DELIVERY_LOCATIONS[0]: [-0.55, -0.12, 0.04],
+    DELIVERY_LOCATIONS[1]: [0.55, -0.12, 0.04],
 }
 # Virtual coordinates for the standalone DryRun driver.
 for _zone, _center in zip(STORAGE_ZONES, (-0.22, 0.22)):
     for _number in range(1, 5):
         _row, _column = divmod(_number - 1, 2)
         DEFAULT_LOCATION_COORDS_M[f"{_zone}{_number}"] = [
-            _center + (-0.06, 0.06)[_column], (0.32, 0.44)[_row], 0.04
+            _center + (-0.06, 0.06)[_column], (0.44, 0.32)[_row], 0.04
         ]
 HOME_TCP_M = [0.0, 0.28, 0.42]
-DEMO_OBJECTS = {
-    "P01": "A",
-    "E01": "A",
-    "R01": "B",
-    "CAL01": "B",
-}
-DEMO_SLOT_OBJECTS = {"P01": "A1", "E01": "A2", "R01": "B1", "CAL01": "B2"}
+DEFAULT_USERS = (("U_A", "員工A", "A"), ("U_B", "員工B", "B"))
+DEFAULT_INVENTORY = (
+    ("P01", "筆", "U_A", "A1"),
+    ("E01", "橡皮擦", "U_A", "A4"),
+    ("CT01", "立可帶", "U_B", "B1"),
+    ("LEAD01", "筆芯盒", "U_B", "B2"),
+)
+DEMO_SLOT_OBJECTS = {obj: slot for obj, _name, _owner, slot in DEFAULT_INVENTORY}
+DEMO_OBJECTS = DEMO_SLOT_OBJECTS
 
-COMMANDS = ("pick", "place", "handover", "home")
-CONTROLS = ("emergency_stop", "reset_stop", "cancel", "reset_fault")
+
+def migrate_position(value, object_id, *, home=False):
+    if value in STORAGE_ZONES:
+        slot = DEMO_SLOT_OBJECTS.get(object_id)
+        if slot and slot.startswith(value):
+            return slot
+    if value in STORAGE_SLOTS:
+        return value
+    if home:
+        return None
+    value = LEGACY_POSITION_ALIASES.get(value, value)
+    return value if value in (*VALID_LOCATIONS, "GRIPPER") else "UNKNOWN"
+
+
+def migrate_inventory_positions(rows):
+    planned = [
+        (migrate_position(location, obj), migrate_position(home, obj, home=True), obj)
+        for obj, location, home in rows
+    ]
+    current_counts = Counter(location for location, _, _ in planned)
+    home_counts = Counter(home for _, home, _ in planned)
+    return [
+        ("UNKNOWN" if location in STORAGE_SLOTS and current_counts[location] > 1 else location,
+         None if home in STORAGE_SLOTS and home_counts[home] > 1 else home, obj)
+        for location, home, obj in planned
+    ]
+
+COMMANDS = ("pick", "place", "handover", "store", "home")
+CONTROLS = (
+    "stop",
+    "resume",
+    "abort",
+    "emergency_stop",
+    "reset_stop",
+    "cancel",
+    "reset_fault",
+)
+IMMEDIATE_STOP_CONTROLS = ("stop", "emergency_stop")
 REQUIRED_FIELDS = {
     "pick": ("object_id", "source_location"),
     "place": ("object_id", "target_location"),
     "handover": ("object_id", "source_location", "target_location"),
+    "store": (),
     "retrieve": ("object_id",),
     "home": (),
     "cancel": ("target_request_id",),
 }
+OPTIONAL_FIELDS = {
+    "store": ("object_ids",),
+}
 INJECTABLE_FAULTS = (
     "none",
     "object_not_found",
+    "wrong_object_in_slot",
     "camera_timeout",
     "grasp_failed",
     "place_verification_failed",
     "singularity",
     "control_deviation",
+    "unknown_worktop_object",
 )
 
 LAN_HEADER = "X-Project-A-Arm"
@@ -71,6 +125,18 @@ class ProtocolError(ValueError):
         super().__init__(message)
 
 
+def validate_world_positions(objects):
+    if not isinstance(objects, dict) or any(
+        not isinstance(obj, str) or not obj.strip() or len(obj) > 128
+        or location not in (*VALID_LOCATIONS, "UNKNOWN")
+        for obj, location in objects.items()
+    ):
+        raise ValueError("World requires object IDs and canonical locations")
+    slots = [location for location in objects.values() if location in STORAGE_SLOTS]
+    if len(slots) != len(set(slots)):
+        raise ValueError("A storage slot can contain only one object")
+
+
 def require_finite(value, low, high, name):
     if (
         isinstance(value, bool)
@@ -82,7 +148,29 @@ def require_finite(value, low, high, name):
     return float(value)
 
 
-def validate_message(data, control=False, *, allow_retrieve=False):
+def validate_zone_constraints(data, valid_locations=VALID_LOCATIONS):
+    """Enforce pick (A1-A4/B1-B4) and place (Workbrench/Place_L/Place_R) zone restrictions."""
+    cmd = data["command"]
+    for key in ("source_location", "target_location"):
+        if key in data and data[key] not in valid_locations:
+            raise ProtocolError("UNKNOWN_LOCATION", data[key])
+    if cmd in ("pick", "handover"):
+        src = data["source_location"]
+        if src not in PICK_ALLOWED_LOCATIONS:
+            raise ProtocolError(
+                "INVALID_ZONE",
+                f"{cmd} source_location must be in storage slots A1-A4/B1-B4, got {src}",
+            )
+    if cmd in ("place", "handover"):
+        dst = data["target_location"]
+        if dst not in PLACE_ALLOWED_LOCATIONS:
+            raise ProtocolError(
+                "INVALID_ZONE",
+                f"{cmd} target_location must be Workbrench, Place_L, or Place_R, got {dst}",
+            )
+
+
+def validate_message(data, control=False, *, allow_retrieve=False, enforce_zones=True):
     """Validate an incoming ARM_API_V1 command or control dictionary."""
     if not isinstance(data, dict):
         raise ProtocolError("INVALID_REQUEST", "JSON object required")
@@ -90,7 +178,14 @@ def validate_message(data, control=False, *, allow_retrieve=False):
     if control:
         allowed |= {"target_request_id"}
     else:
-        allowed |= {"object_id", "source_location", "target_location", "timeout_sec", "user_id"}
+        allowed |= {
+            "object_id",
+            "object_ids",
+            "source_location",
+            "target_location",
+            "timeout_sec",
+            "user_id",
+        }
     extra = set(data) - allowed
     if extra:
         raise ProtocolError("INVALID_REQUEST", "Unknown fields: " + ", ".join(sorted(extra)))
@@ -106,19 +201,38 @@ def validate_message(data, control=False, *, allow_retrieve=False):
     if cmd not in valid_commands:
         raise ProtocolError("INVALID_COMMAND", f"Unsupported command: {cmd}")
     required = REQUIRED_FIELDS.get(cmd, ())
+    optional = OPTIONAL_FIELDS.get(cmd, ())
     for key in required:
         val = data.get(key)
         if not isinstance(val, str) or not val.strip() or len(val) > 128:
             raise ProtocolError("INVALID_REQUEST", f"Missing/invalid {key}")
-    for key in ("object_id", "source_location", "target_location", "target_request_id"):
-        if key in data and key not in required:
+    for key in ("object_id", "object_ids", "source_location", "target_location", "target_request_id"):
+        if key in data and key not in required and key not in optional:
             raise ProtocolError("INVALID_REQUEST", f"Unexpected {key} for {cmd}")
+    out = copy.deepcopy(data)
+    if "object_ids" in out:
+        ids = out["object_ids"]
+        if not isinstance(ids, list) or len(ids) > 32:
+            raise ProtocolError("INVALID_REQUEST", "object_ids must be a list of up to 32 IDs")
+        cleaned = []
+        seen = set()
+        for item in ids:
+            if not isinstance(item, str) or not item.strip() or len(item) > 128:
+                raise ProtocolError("INVALID_REQUEST", "Each object_ids entry must be a non-empty string")
+            oid = item.strip()
+            if oid in seen:
+                raise ProtocolError("INVALID_REQUEST", f"Duplicate object_id in object_ids: {oid}")
+            seen.add(oid)
+            cleaned.append(oid)
+        out["object_ids"] = cleaned
     if not control:
-        require_finite(data.get("timeout_sec", 60), 1, 300, "timeout_sec")
-        user_id = data.get("user_id", "")
+        require_finite(out.get("timeout_sec", 60), 1, 300, "timeout_sec")
+        user_id = out.get("user_id", "")
         if not isinstance(user_id, str) or len(user_id) > 64:
             raise ProtocolError("INVALID_REQUEST", "Invalid user_id")
-    return copy.deepcopy(data)
+        if enforce_zones:
+            validate_zone_constraints(out)
+    return out
 
 
 def build_command(
@@ -126,6 +240,7 @@ def build_command(
     object_id=None,
     source_location=None,
     target_location=None,
+    object_ids=None,
     timeout_sec=60,
     user_id="",
     request_id=None,
@@ -143,6 +258,8 @@ def build_command(
         payload["user_id"] = user_id
     if object_id is not None:
         payload["object_id"] = object_id
+    if object_ids is not None:
+        payload["object_ids"] = list(object_ids)
     if source_location is not None:
         payload["source_location"] = source_location
     if target_location is not None:

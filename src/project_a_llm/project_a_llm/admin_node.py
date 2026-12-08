@@ -24,6 +24,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 from project_a_llm.speaker_identity import DIRECTION_TOPIC, RECOGNITION_TOPIC, IdentityCache, TOPIC, validate_identity
 from project_a_llm.voice_detect_launch import live_settings, voice_detect_command, windows_inputs, write_live_settings
+from project_a_llm.jarvis_tts import (
+    DEFAULT_TTS_SETTINGS, TtsSynthesizer, save_tts_settings,
+)
 
 NODES = {key: "workbench_" + name for key, name in [
     ("state", "state"), ("chat", "chat"), ("agent", "agent"), ("monitor", "monitor"), ("mock_speech", "mock_speech"), ("microphone", "microphone"), ("speaker", "speaker")]}
@@ -45,6 +48,7 @@ class Console(Node):
         self.children = {}
         self.modes = {}
         self.speaker_config = dict(user_id="", location="", azimuth_deg=0.0)
+        self.tts = TtsSynthesizer()
         self.identity = IdentityCache()
         self.identity_parameters = self.create_client(SetParametersAtomically,
             "/mock_speaker_identity/set_parameters_atomically")
@@ -336,9 +340,70 @@ class Console(Node):
         self.logs["mock_speech"].info("SEND %s", json.dumps(event, ensure_ascii=False))
         return event
 
+    def _chat_tts_request(self, payload=None, timeout=45):
+        from urllib.request import ProxyHandler, Request, build_opener
+        req = Request(
+            f"http://127.0.0.1:{self.chat_port}/api/tts",
+            data=None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Host": f"127.0.0.1:{self.chat_port}"},
+        )
+        with build_opener(ProxyHandler({})).open(req, timeout=timeout) as resp:
+            ctype = resp.headers.get("Content-Type", "")
+            raw = resp.read()
+            return raw if "audio/" in ctype else json.loads(raw)
+
+    def tts_status(self):
+        if NODES["chat"] in self.get_node_names():
+            try:
+                return self._chat_tts_request(timeout=3)
+            except OSError:
+                pass
+        return self.tts.status()
+
+    def handle_tts(self, data):
+        action = data.get("action", "save")
+        if action in ("save", "reset"):
+            saved = save_tts_settings(
+                DEFAULT_TTS_SETTINGS if action == "reset" else data.get("settings", {})
+            )
+            if NODES["chat"] in self.get_node_names():
+                try:
+                    return self._chat_tts_request({"action": action, "settings": saved}, timeout=5)
+                except OSError:
+                    pass
+            return self.tts.status()
+        if action == "preview":
+            if NODES["chat"] in self.get_node_names():
+                try:
+                    return self._chat_tts_request(
+                        {"action": "preview", "text": data.get("text", ""), "settings": data.get("settings")},
+                        timeout=60,
+                    )
+                except OSError:
+                    pass
+            return self.tts.preview_wav_bytes(data.get("text", ""), data.get("settings") or None)
+        if action == "speak_device":
+            import shutil, tempfile
+            wav_bytes = self.handle_tts({
+                "action": "preview",
+                "text": data.get("text", ""),
+                "settings": data.get("settings"),
+            })
+            with tempfile.TemporaryDirectory(prefix="console-tts-") as tmpdir:
+                wav = Path(tmpdir) / "test.wav"
+                wav.write_bytes(wav_bytes)
+                if not shutil.which("paplay"):
+                    raise ValueError("系統未安裝 paplay，請改用瀏覽器試聽")
+                cmd = ["paplay"]
+                if os.getenv("PROJECT_A_TTS_SINK"):
+                    cmd += ["--device", os.environ["PROJECT_A_TTS_SINK"]]
+                subprocess.run(cmd + [str(wav)], check=True, timeout=60)
+            return self.tts_status()
+        raise ValueError("未知 TTS 操作")
+
 
 def serve(node):
-    page = Path(__file__).with_name("console.html").read_bytes()
+    html_path = Path(__file__).with_name("console.html")
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -385,10 +450,17 @@ def serve(node):
                         return self.respond(200, {"ok": True})
                     if path == "/api/send":
                         return self.respond(200, node.send(data))
+                    if path == "/api/tts":
+                        out = node.handle_tts(data)
+                        if isinstance(out, bytes):
+                            return self.respond(200, out, "audio/wav")
+                        return self.respond(200, out)
                 elif path == "/":
-                    return self.respond(200, page, "text/html; charset=utf-8")
+                    return self.respond(200, html_path.read_bytes(), "text/html; charset=utf-8")
                 elif path == "/api/state":
                     return self.respond(200, node.report())
+                elif path == '/api/tts':
+                    return self.respond(200, node.tts_status())
                 elif path == '/api/voice-detect':
                     return self.respond(200, node.voice_detect_settings())
                 elif path == '/api/voice-detect/devices':
@@ -426,5 +498,6 @@ def main():
         for key, process in node.children.items():
             if process.poll() is None:
                 node.control(key, "stop", None)
+        node.tts.close()
         node.destroy_node()
         rclpy.try_shutdown()

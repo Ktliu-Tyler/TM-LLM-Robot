@@ -1,6 +1,6 @@
 # 工作台主控台完整操作指南
 
-更新於 2026-11-30。適用 Windows + Ubuntu-D、Project A 現行控制室。建議初次操作依第 1–5 節完成文字與模擬聲紋測試，再設定現場收音。架構見 [NODE_ARCHITECTURE.md](NODE_ARCHITECTURE.md)，程式對接見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。
+更新於 2026-12-01。適用 Windows + Ubuntu-D、Project A 現行控制室。建議初次操作依第 1–5 節完成文字與模擬聲紋測試，再設定現場收音。架構見 [NODE_ARCHITECTURE.md](NODE_ARCHITECTURE.md)，程式對接見 [NODE_API_CONTRACTS.md](NODE_API_CONTRACTS.md)。
 
 主控台將執行入口分成正式、模擬、監控節點。聲紋區可掃描 Windows 輸入、調整門檻與聲紋參數，並對應已訓練的 profile 至工作台 ID。選「即時聲紋辨識」並套用會啟動聲紋節點、切換 Jarvis 下輪身分來源。詳見 [真實聲紋設定與操作](VOICE_DETECT_INTEGRATION.md)。
 
@@ -10,11 +10,11 @@
 
 ### 暫時略過聲紋，先測連續對話搬運
 
-更新程式後先停止並重新啟動 Jarvis 節點，再重新整理對話頁。在 Jarvis 對話區勾選 **「略過聲紋身分檢查（測試）」**，選擇小安 U_A、小林 U_B 或小陳 U_C，按 **「套用身分來源」**。確認旁邊顯示「目前：略過聲紋，使用 U_A」，再說「幫我把我的筆拿到工作檯桌面」。不需要啟動模擬聲紋節點；未知或過期的聲紋不再阻擋此會話。
+更新程式後先停止並重新啟動 Jarvis 節點，再重新整理對話頁。在 Jarvis 對話區勾選 **「略過聲紋身分檢查（測試）」**，選擇員工A U_A 或員工B U_B，按 **「套用身分來源」**。確認旁邊顯示「目前：略過聲紋，使用 U_A」，再說「幫我把我的筆拿到工作檯桌面」。不需要啟動模擬聲紋節點；未知或過期的聲紋不再阻擋此會話。
 
 此開關使用指定且存在於資料庫的身分，不是匿名寫入。等待本輪結束才能套用；語音可維持啟用，下輪生效。切換來源會清除模型對話記憶，請重新說出任務；舊訊息仍留在畫面供查看。取消勾選並套用後恢復節點原本的身分來源，新增會話／重啟不保留略過設定。
 
-未指定身分的手動模式也可單獨說「我是小安」或「我是 U_A」，系統會精確核對 users 後綁定並接續先前未執行要求。不會把「方小安」模糊猜成小安，也不會用陌生姓名建立帳號。已選定身分要換人請開始新對話；聲紋模式的口述姓名不覆寫聲紋，需使用上述測試開關。
+未指定身分的手動模式也可單獨說「我是員工A」或「我是 U_A」，系統會精確核對 users 後綁定並接續先前未執行要求。不會把「新員工A」模糊猜成員工A，也不會用陌生姓名建立帳號。已選定身分要換人請開始新對話；聲紋模式的口述姓名不覆寫聲紋，需使用上述測試開關。
 
 - Windows 開啟 Ubuntu-D；專案位置 `/mnt/d/Robotics/project_a_ws`，Windows 對應 `D:\Robotics\project_a_ws`。
 - 已安裝 ROS 2 Humble、專案依賴與 Ollama。純文字測試不需要 ASR，但模型回覆需要 Ollama 與目前選用的模型。
@@ -26,11 +26,13 @@
 ```bash
 cd /mnt/d/Robotics/project_a_ws
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install --packages-select workbench_interfaces project_a_llm
+colcon build --base-paths src --symlink-install --packages-select workbench_interfaces project_a_arm_node project_a_llm
 source install/setup.bash
 ```
 
 建置成功不會更新已運行的 Python 程序。使用新版介面前，在原啟動終端 Ctrl+C 停止舊控制室，再重新啟動並重新整理瀏覽器。
+
+如果 colcon 掃描到 Zephyr 等其他專案，或顯示 `Package 'project_a_llm' not found`，先用 `pwd` 確認所在目錄。進到 Project A 根目錄後，重新執行上述建置和 `source install/setup.bash`。若建置失敗，先修正第一個錯誤再啟動。
 
 首次 clone 時，從儲存庫根目錄執行 `ros2 run project_a_llm inventory --db "$PWD/data/workbench.sqlite3" --init-demo`，即可建立預設物品。已有 SQLite 時直接使用原檔，啟動 state 會升級舊收納代碼。需要備份時可在原控制室停止後備份 SQLite，再啟動新版。
 
@@ -71,6 +73,7 @@ PROJECT_A_ADMIN_PORT=8775 PROJECT_A_CHAT_PORT=8777 PROJECT_A_ARM_PORT=8778 PROJE
 | 工作台分布 | 顯示資料庫登記的物品、擁有者、目前位置與預設歸位位置 |
 | 聲紋辨識 | 啟停真實或模擬節點，顯示當前 ID、有效方位與錯誤，選 Jarvis 身分來源 |
 | Jarvis 語音對話與工具監控 | 內嵌連續對話頁，另開監控頁可用較大畫面操作 |
+| 語音輸出參數 | 在主控台直接調整預設 Windows 語音（或選用 Kokoro 男聲）、語速（預設 1.25x）、目標響度 LUFS 與增益 dB，支援「瀏覽器試聽」與「本機喇叭試播」，Jarvis 與獨立 speaker 共用 |
 | 舊版麥克風單次測試 | 啟動 microphone 後錄音五秒；辨識文字送正式輸入 Topic |
 | 模擬語音 | 不用麥克風，經 mock_speech 發送文字 |
 | 節點日誌 | 選節點查看最近 45 行，或下載目前日誌檔 |
@@ -87,12 +90,12 @@ Jarvis 與舊 Agent 使用相同輸入 Topic，應二擇一。從控制室啟動
 
 工作台圖只顯示登記位置，不是即時視覺辨識。state 離線時可能保留舊畫面，要同時看節點狀態。
 
-在預設配置中，A 區同時顯示筆和橡皮擦，B 區顯示尺，C 區顯示計算機。各區可放多件物品，工作檯桌面和左、前、右交付區位於收納區下方。實際排列見 [3D 模擬畫面](WORKBENCH_LAYOUT.png)。
+主控台顯示 A1–A4、B1–B4，每格最多一件。預設為筆 A1、橡皮擦 A4、立可帶 B1、筆芯盒 B2。工作檯及兩側交付位置見[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)；舊畫面留供追溯。
 
 ## 4. 先測純文字對話
 
 1. 確認 state 與 Jarvis 為執行中，Jarvis 身分來源為手動選人。
-2. 在 Jarvis 內嵌頁選小安 U_A，按「開始新對話」。
+2. 在 Jarvis 內嵌頁選員工A U_A，按「開始新對話」。
 3. 輸入「我的筆在哪裡？」並送出，等本輪完成。
 4. 再問「那它的預設歸位位置呢？」確認可沿用對話指涉。
 5. 觀察工具監控與最終回答；有錯誤時看對應輪次與節點日誌。
@@ -137,7 +140,7 @@ Jarvis 與舊 Agent 使用相同輸入 Topic，應二擇一。從控制室啟動
 
 ## 6. 啟用 Jarvis 連續語音
 
-在「Jarvis 語音對話與工具監控」先從 **Jarvis 麥克風** 選擇 WSL 或 Windows WASAPI 輸入，再按「啟用 Jarvis 喚醒」。裝置插拔後可按「重新掃描」。切換裝置時先關閉麥克風，重開後查看「正在使用」與喚醒診斷的來源。組員聲紋節點的裝置在主控台「聲紋辨識」區另外設定，使用獨佔收音時請為 Jarvis 選另一個輸入。
+在「Jarvis 語音對話與工具監控」先從 **助理麥克風** 選擇 WSL 或 Windows WASAPI 輸入，再按「啟用語音喚醒」。裝置插拔後可按「重新掃描」。切換裝置時先關閉麥克風，重開後查看「正在使用」與喚醒診斷的來源。組員聲紋節點的裝置在主控台「聲紋辨識」區另外設定，使用獨佔收音時請為 Jarvis 選另一個輸入。
 
 主控台「聲紋辨識」區下方的「即時辨識分數」逐列顯示每個 profile 在同一個音窗的餘弦相似度，不只顯示最高分。當前音訊不足時，主控台標明原因，並用「上一筆有效分數」及時間保留可回看的最近結果。對話畫面右側也有僅顯示當前觀測的分數表。即使 Jarvis 使用手動身分，也可以查看真實聲紋節點的分數。
 
@@ -146,11 +149,11 @@ Jarvis 與舊 Agent 使用相同輸入 Topic，應二擇一。從控制室啟動
 ASR 使用獨立 Python 環境，需含 qwen_asr、Torch、KWS 依賴；第一次安裝與模型準備見 [LIVE_CHAT.md](LIVE_CHAT.md)。更換環境時，在啟動主控台前設定 `PROJECT_A_ASR_PYTHON`。Jarvis worker 預設 ASR 模型為 Qwen3-ASR-0.6B；舊單次 microphone 使用 1.7B，兩者不要混淆。
 
 1. 在 Jarvis 頁開始新對話，確認使用的身分來源。聲紋模式先確定有效觀測。
-2. 保留喚醒名字 Jarvis 與初始門檻，按「啟用 Jarvis 喚醒」。
+2. 保留喚醒名字 Jarvis 與初始門檻，按「啟用語音喚醒」。若改成 Computer，啟用後助理會以 Computer 自稱。員工A與員工B仍是使用者身分。
 3. 等待載入完成並進入待機。不要在載入期間連續按啟動。
 4. 說 Jarvis，短暫停頓，開始收音後再問「我的筆在哪裡？」。
 5. 等 ASR、模型／工具查詢及回答播放，播放結束後可直接追問。
-6. 最終回答播放中說 Jarvis 可中斷該次播放，接著繼續說話。
+6. 最終回答播放中，再叫一次目前的喚醒詞，例如 Computer，即可中斷播報。聽到「怎麼了？」後再說下一句。
 7. 說「任務結束」會回到只偵測名字的待機；預設閒置約 60 秒也會待機。
 8. 按「關閉麥克風」才會停止音訊程序。關閉瀏覽器分頁不等於停止後端收音。
 
@@ -174,7 +177,7 @@ ASR 使用獨立 Python 環境，需含 qwen_asr、Torch、KWS 依賴；第一�
 | --- | --- |
 | 我的筆在哪裡？ | 查詢當輪使用者物品；沒有搬運 |
 | 幫我拿我的筆 | 模擬移到工作檯桌面，home_location 不變 |
-| 把筆放到左交付區 | 模擬移至左交付區。也可指定前交付區或右交付區 |
+| 把筆放到左交付區 | 模擬移至左交付區。也可指定右交付區 |
 | 把筆歸位 | 回到該物品預設儲位 |
 | 清理桌面 | 桌面物品回各自 home，不包含交付區 |
 | 把尺的預設位置改為 B | 只改 home，物品不立即移動。同區可收納多件。 |
@@ -227,7 +230,7 @@ ros2 run project_a_llm admin
 
 ## 12. 驗證範圍
 
-三人收納區與交付流程的瀏覽器、ROS 及 SQLite 結果見 [2026-11-30 三人工作台驗收紀錄](ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。
+兩位使用者的收納區與交付流程的瀏覽器、ROS 及 SQLite 結果見 [兩區兩位使用者驗收](ARM_CHAT_INTEGRATION.md#兩區兩位使用者驗收)。
 
 新增主控台功能的可重跑測試為 `src/project_a_llm/test/admin_speaker_live_smoke.py`，使用 domain 92、18865/18867 埠、正式資料庫的臨時副本與臨時日誌目錄。驗證 HTTP 設定／啟停、真實 ROS 觀測、執行中原子參數更新、非法角度拒絕、Chat 身分參數與停止後過期。執行前確保上述 domain／埠未占用。
 
@@ -240,14 +243,14 @@ PYTHONDONTWRITEBYTECODE=1 python3 src/project_a_llm/test/admin_speaker_live_smok
 
 ## 13. 3D 手臂模擬與 API 測試
 
-從工作檯正前方看，手臂後方依序是 A／B／C 區。左交付區和右交付區在工作檯兩側，前交付區在工作檯前緣外側。主控台的工作台分布圖也使用相同方向。交付請指定「左交付區」、「前交付區」或「右交付區」。清理桌面只處理中央工作檯桌面。
+從工作檯正面看，手臂後方依序是 A／B 八格，左、右交付區在桌面兩側。手臂命令使用 Place_L／Place_R，清理桌面只處理 Workbrench。
 
-狀態節點啟動時會將舊格位合併到 A、B、C，並更新登記位置與預設歸位區。舊版「交付區」的在庫位置會對應到前交付區。預設物品為 A 區的筆和橡皮擦、B 區的尺、C 區的計算機。既有手臂回執保留原始位置字串供追溯。
+建立示範資料庫使用[預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。啟動時的舊位置遷移依[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)，無法確認的現址登記為 UNKNOWN；回執保留當時的記錄。
 
 從節點管理啟動「3D 手臂模擬」，主控台上方會顯示 3D 視窗，也可另開預設 `http://localhost:8768`。初次啟動若內嵌頁拒絕連線，待節點就緒後按「重新載入模擬視窗」。WebGL 資源全部本機提供，不需 CDN。
 
 1. 先保持「接收舊版 Agent 的搬運命令」未勾選，獨立測試 API，不需 Ollama 或真實鏡頭。
-2. 按「重設示範物品」，選 P01、來源 A、目的地工作檯桌面，再按「搬移 HANDOVER」。
+2. 按「重設示範物品」，選 P01、來源 A1、目的地 Workbrench，再按「搬移 HANDOVER」。
 3. 看辨識等待、手臂與夾爪移動、物品跟隨／放下；事件顯示 object_found、pick_completed、place_completed、task_completed。
 4. 可用 PICK 單獨取物，完成後再 PLACE；夾爪空時才可 HOME。home 是回待命姿態，不是硬體校正。
 5. 調整辨識、移動、夾爪延遲並套用；故障選單測找不到物品、相機逾時、夾取失敗、放置確認失敗、奇點及控制偏差，消耗於下一筆接受的動作。

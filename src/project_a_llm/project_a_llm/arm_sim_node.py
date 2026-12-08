@@ -51,6 +51,7 @@ class ArmSimNode(Node):
             data = json.loads(message.data)
             objects = {o["object_id"]: o["location"] for o in data["objects"]}
             with self.lock:
+                self.engine.update_catalog(data["objects"])
                 self.latest_snapshot = objects
                 # Only initialize an unused world; later snapshots never teleport objects.
                 if not self.engine.world_used and not self.engine.active:
@@ -71,10 +72,28 @@ class ArmSimNode(Node):
                 if rid in self.legacy and self.legacy[rid][0] == fingerprint:
                     command = self.legacy[rid][1]
                 else:
-                    command = dict(schema_version="1.0", request_id=rid, command="handover",
-                        sent_at=time.time(), timeout_sec=60, user_id=data.get("user_id", ""),
-                        object_id=data["args"]["object_id"], source_location=data["args"]["source_location"],
-                        target_location=data["args"]["target_location"])
+                    if data["api"] == "return_object":
+                        command = dict(
+                            schema_version="1.0",
+                            request_id=rid,
+                            command="store",
+                            sent_at=time.time(),
+                            timeout_sec=90,
+                            user_id=data.get("user_id", ""),
+                            object_ids=[data["args"]["object_id"]],
+                        )
+                    else:
+                        command = dict(
+                            schema_version="1.0",
+                            request_id=rid,
+                            command="handover",
+                            sent_at=time.time(),
+                            timeout_sec=60,
+                            user_id=data.get("user_id", ""),
+                            object_id=data["args"]["object_id"],
+                            source_location=data["args"]["source_location"],
+                            target_location=data["args"]["target_location"],
+                        )
                     if rid not in self.legacy:
                         self.legacy[rid] = (fingerprint, command)
                     if len(self.legacy) > 1024:

@@ -27,7 +27,7 @@ def main():
         with sqlite3.connect(f"file:{root / 'data/workbench.sqlite3'}?mode=ro", uri=True) as source:
             with sqlite3.connect(database) as target:
                 source.backup(target)
-                target.execute("UPDATE objects SET location='A' WHERE object_id='P01'")
+                target.execute("UPDATE objects SET location='A1' WHERE object_id='P01'")
         env = dict(os.environ, ROS_DOMAIN_ID='98', PROJECT_A_DB=str(database), XDG_STATE_HOME=folder,
                    PROJECT_A_VOICE_DETECT_CONFIG=str(config))
         processes = []
@@ -132,7 +132,7 @@ except KeyboardInterrupt:
 
             until(lambda: (state := chat_state())['service_ready']
                   and state['speaker_observation'].get('user_id') == 'fixture-profile', timeout=65)
-            tid = api('/api/chat', dict(session_id=sid, text='幫我把我的筆從 A 搬到工作檯桌面。'), port=19167)['turn_id']
+            tid = api('/api/chat', dict(session_id=sid, text='幫我把我的筆從 A1 搬到工作檯桌面。'), port=19167)['turn_id']
             state = until(lambda: current if not (current := chat_state())['busy'] else None, timeout=140)
             turn = state['turns'][-1]
             assert turn['actor'] == 'U_A' and turn['speaker_context']['azimuth_deg'] is None, turn
@@ -142,7 +142,7 @@ except KeyboardInterrupt:
             assert any(event.get('turn_id') == tid and event.get('kind') == 'action_result'
                        and event['result']['execution'] == 'simulated_completed' for event in state['events']), turn
             with sqlite3.connect(database) as db:
-                assert db.execute("SELECT location FROM objects WHERE object_id='P01'").fetchone() == ('工作檯桌面',)
+                assert db.execute("SELECT location FROM objects WHERE object_id='P01'").fetchone() == ('Workbrench',)
             recognized_at = state['speaker_observation']['timestamp']
             silence.touch()
             cleared = until(lambda: (result if result.get('user_id') == '' and

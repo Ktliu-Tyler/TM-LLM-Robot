@@ -53,7 +53,7 @@ def main():
                     rclpy.spin_once(probe, timeout_sec=.1)
                     if api("/api/state?session_id="+sid)["service_ready"]:
                         break
-                def turn(text, action):
+                def turn(text, action, expected_inventory=None):
                     tid = api("/api/chat", {"session_id":sid,"text":text})["turn_id"]
                     for _ in range(1600):
                         rclpy.spin_once(probe, timeout_sec=.1)
@@ -66,7 +66,16 @@ def main():
                     if action is None:
                         assert not any(e["kind"] == "action_result" for e in events), events
                         assert not state["turns"][-1]["error"]
-                        print("PASS hypothetical request does not execute", flush=True)
+                        if expected_inventory:
+                            found = [
+                                (row["object_id"], row["location"], row["home_location"])
+                                for event in events if event["kind"] == "tool_end"
+                                for row in event["result"].get("objects", [])
+                            ]
+                            assert expected_inventory in found, events
+                            print("PASS Qwen reads the updated inventory location and home", flush=True)
+                        else:
+                            print("PASS hypothetical request does not execute", flush=True)
                         return
                     expected = (action,) if isinstance(action, str) else action
                     receipts = [e for e in events if e["kind"]=="action_result" and e["action"] in expected]
@@ -77,21 +86,22 @@ def main():
                 first = turn("幫我拿我的筆到工作檯桌面。", "place")
                 if simulation:
                     assert first["execution"]=="simulated"
-                    assert position("P01")[0]=="工作檯桌面"
+                    assert position("P01")[0]=="Workbrench"
                     turn("如果我說清理桌面，你會做什麼？先不要執行。", None)
-                    assert position("P01")[0]=="工作檯桌面"
+                    assert position("P01")[0]=="Workbrench"
                     turn("幫我拿我的橡皮擦。", ("pick", "place"))
-                    assert position("E01")[0]=="工作檯桌面"
+                    assert position("E01")[0]=="Workbrench"
                     turn("清理桌面。", "tidy")
-                    assert position("P01")[0]=="A" and position("E01")[0]=="A"
-                    turn("把尺的預設位置改為 B。", "set_home")
-                    assert position("R01")[1]=="B"
-                    turn("把尺放到左交付區。", "place")
-                    assert position("R01")[0]=="左交付區"
-                    turn("把尺歸位。", "restore")
-                    assert position("R01")[0]=="B"
+                    assert position("P01")[0]=="A1" and position("E01")[0]=="A4"
+                    turn("把立可帶的預設位置改為 B3。", "set_home")
+                    assert position("CT01")[1]=="B3"
+                    turn("把立可帶放到左交付區。", "place")
+                    assert position("CT01")[0]=="Place_L"
+                    turn("請查詢立可帶目前在哪裡？", None, ("CT01", "Place_L", "B3"))
+                    turn("把立可帶歸位。", "restore")
+                    assert position("CT01")[0]=="B3"
                     turn("將我的筆的位置登記為工作檯桌面，這是更新資料紀錄，不是搬運。", "move")
-                    assert position("P01")[0]=="工作檯桌面"
+                    assert position("P01")[0]=="Workbrench"
                     assert not commands, "simulation sent physical command"
                 else:
                     assert first["execution"]=="dispatched" and first["physical_completion"] is False
@@ -100,7 +110,7 @@ def main():
                     assert len(commands)==1, commands
                     assert commands[0]["api"]=="place_object"
                     assert commands[0]["args"]["object_id"]=="P01"
-                    assert position("P01")[0]=="A", "dispatch prematurely updated DB"
+                    assert position("P01")[0]=="A1", "dispatch prematurely updated DB"
                 print("PASS actions", "simulation" if simulation else "dispatch contract", flush=True)
             finally:
                 for proc in processes:

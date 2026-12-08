@@ -11,7 +11,8 @@ from project_a_arm_node.protocol import (
     INJECTABLE_FAULTS,
     LAN_HEADER,
     LAN_TOKEN_HEADER,
-    VALID_LOCATIONS,
+    PICK_ALLOWED_LOCATIONS,
+    PLACE_ALLOWED_LOCATIONS,
     build_command,
     build_control,
 )
@@ -48,6 +49,10 @@ class RemoteArmClient:
     def events(self, after_stream_id=0):
         return self.get_json(f"/api/arm/v1/events?after_stream_id={int(after_stream_id)}")
 
+    def inventory(self, object_id=""):
+        q = f"?object_id={object_id}" if object_id else ""
+        return self.get_json(f"/api/arm/v1/inventory{q}")
+
     def post(self, path, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
@@ -60,7 +65,7 @@ class RemoteArmClient:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
-            if err.code in (409, 503):
+            if err.code in (400, 409, 503):
                 raw = err.read().decode("utf-8", errors="replace")
                 try:
                     return err.code, json.loads(raw)
@@ -100,7 +105,6 @@ class RemoteArmClient:
                                 if ev.get("terminal"):
                                     return ev
             except (urllib.error.URLError, TimeoutError, OSError):
-                # Fallback to incremental poll on transient socket timeout/drop
                 try:
                     polled = self.events(after_stream_id=cursor)
                     for wrapper in polled.get("events", []):
@@ -143,37 +147,66 @@ def build_parser():
     sub = p.add_subparsers(dest="subcmd", required=True)
     sub.add_parser("status", help="Check LAN connectivity, ROS 2 executor status, and clock skew")
     sub.add_parser("health", help="Alias for status")
+    invp = sub.add_parser("inventory", help="Query synced SQLite inventory & home_location on robot node")
+    invp.add_argument("--object", default="", dest="object_id", help="Optional object_id filter")
 
     for name in ("pick", "place", "handover"):
         sp = sub.add_parser(name, help=f"Send {name} command")
         sp.add_argument("--object", required=True, dest="object_id", help="Object ID (e.g. P01)")
         if name in ("pick", "handover"):
             sp.add_argument(
-                "--source", required=True, choices=VALID_LOCATIONS, help="Source location"
+                "--source",
+                required=True,
+                choices=PICK_ALLOWED_LOCATIONS,
+                help="Source storage slot (A1-A4, B1-B4)",
             )
         if name in ("place", "handover"):
             sp.add_argument(
-                "--target", required=True, choices=VALID_LOCATIONS, help="Target location"
+                "--target",
+                required=True,
+                choices=PLACE_ALLOWED_LOCATIONS,
+                help="Target placement zone (Workbrench, Place_L, Place_R)",
             )
         sp.add_argument("--timeout", type=float, default=60.0)
         sp.add_argument("--user", default="U_A")
         sp.add_argument("--request-id", default=None)
 
+    stp = sub.add_parser(
+        "store",
+        help="Scan Workbrench with camera and return items to their SQLite home_location",
+    )
+    stp.add_argument(
+        "--objects",
+        nargs="*",
+        default=None,
+        dest="object_ids",
+        help="Optional object IDs to return (omit to return all recognized items on Workbrench)",
+    )
+    stp.add_argument("--timeout", type=float, default=90.0)
+    stp.add_argument("--user", default="U_A")
+    stp.add_argument("--request-id", default=None)
+
     hp = sub.add_parser("home", help="Move empty gripper to standby home pose")
     hp.add_argument("--timeout", type=float, default=30.0)
     hp.add_argument("--request-id", default=None)
 
-    sub.add_parser("estop", help="Trigger software emergency_stop")
-    sub.add_parser("reset-stop", help="Clear ESTOP latch back to IDLE")
+    sub.add_parser("stop", help="Pause current arm execution safely (keep gripper state)")
+    sub.add_parser("resume", help="Resume a PAUSED arm task")
+    sub.add_parser("abort", help="Abandon PAUSED/active task, put held object back safely, and home")
+    sub.add_parser("estop", help="Trigger hard software emergency_stop latch")
+    sub.add_parser("reset-stop", help="Clear ESTOP/PAUSED latch back to IDLE without motion")
     sub.add_parser("reset-fault", help="Clear FAULT latch back to IDLE")
-    cp = sub.add_parser("cancel", help="Cancel active request")
+    cp = sub.add_parser("cancel", help="Cancel active request by target_request_id")
     cp.add_argument("--target-id", required=True, help="Active request_id to cancel")
 
-    cfgp = sub.add_parser("config", help="Update DryRunDriver timing/fault parameters")
+    cfgp = sub.add_parser("config", help="Update DryRunDriver timing/fault/vision parameters")
     cfgp.add_argument("--vision-sec", type=float, default=None)
     cfgp.add_argument("--motion-sec", type=float, default=None)
     cfgp.add_argument("--gripper-sec", type=float, default=None)
     cfgp.add_argument("--fault", choices=INJECTABLE_FAULTS, default=None)
+    cfgp.add_argument("--strict-world", dest="strict_world", action="store_true", default=None)
+    cfgp.add_argument("--no-strict-world", dest="strict_world", action="store_false")
+    cfgp.add_argument("--unknown-objects", nargs="*", default=None, help="Simulated unknown labels on Workbrench")
 
     sub.add_parser("reset-world", help="Reset DryRunDriver virtual object locations")
     return p
@@ -208,6 +241,11 @@ def main(argv=None):
                 )
             return 0 if out["executor_online"] else 2
 
+        if args.subcmd == "inventory":
+            ans = client.inventory(args.object_id)
+            print(json.dumps(ans, ensure_ascii=False, indent=None if args.json else 2))
+            return 0
+
         if args.subcmd == "config":
             patch = {}
             if args.vision_sec is not None:
@@ -218,6 +256,10 @@ def main(argv=None):
                 patch["gripper_sec"] = args.gripper_sec
             if args.fault is not None:
                 patch["fault"] = args.fault
+            if args.strict_world is not None:
+                patch["strict_world"] = args.strict_world
+            if args.unknown_objects is not None:
+                patch["unknown_worktop_objects"] = list(args.unknown_objects)
             _, ans = client.post("/api/arm/v1/config", patch)
             print(json.dumps(ans, ensure_ascii=False))
             return 0
@@ -227,20 +269,22 @@ def main(argv=None):
             print(json.dumps(ans, ensure_ascii=False))
             return 0
 
-        # Query server_time & stream cursor before submitting command/control
         pre = client.health()
         cursor = int(pre.get("latest_stream_id", 0))
         sent_at = time.time() if args.local_clock else float(pre.get("server_time", time.time()))
 
-        if args.subcmd in ("estop", "reset-stop", "reset-fault", "cancel"):
-            cmd_map = {
-                "estop": "emergency_stop",
-                "reset-stop": "reset_stop",
-                "reset-fault": "reset_fault",
-                "cancel": "cancel",
-            }
+        control_map = {
+            "stop": "stop",
+            "resume": "resume",
+            "abort": "abort",
+            "estop": "emergency_stop",
+            "reset-stop": "reset_stop",
+            "reset-fault": "reset_fault",
+            "cancel": "cancel",
+        }
+        if args.subcmd in control_map:
             payload = build_control(
-                cmd_map[args.subcmd],
+                control_map[args.subcmd],
                 target_request_id=getattr(args, "target_id", None),
                 sent_at=sent_at,
             )
@@ -249,20 +293,30 @@ def main(argv=None):
                 ans = client.wait_for_request(
                     payload["request_id"], after_stream_id=cursor, timeout_sec=10.0
                 )
+            if (
+                args.subcmd == "abort"
+                and http_code == 202
+                and not args.no_wait
+                and ans.get("target_request_id")
+            ):
+                aborted_ev = client.wait_for_request(
+                    ans["target_request_id"], after_stream_id=cursor, timeout_sec=70.0
+                )
+                ans = {"control": ans, "aborted_task": aborted_ev}
             if args.json:
                 print(json.dumps(ans, ensure_ascii=False))
             else:
                 print(f"HTTP {http_code}: {json.dumps(ans, ensure_ascii=False)}")
             if http_code != 202 or ans.get("event") == "rejected":
                 return 1
-            completed = ans.get("event") == "control_completed" and ans.get("outcome") != "FAILED"
-            return 0 if args.no_wait or completed else 1
+            return 0
 
         payload = build_command(
             args.subcmd,
             object_id=getattr(args, "object_id", None),
             source_location=getattr(args, "source", None),
             target_location=getattr(args, "target", None),
+            object_ids=getattr(args, "object_ids", None),
             timeout_sec=args.timeout,
             user_id=getattr(args, "user", ""),
             request_id=args.request_id,
@@ -284,6 +338,8 @@ def main(argv=None):
                     extra = f" outcome={ev['outcome']}"
                 if ev.get("error"):
                     extra += f" error={ev['error']}"
+                if ev.get("store_result"):
+                    extra += f" store_result={json.dumps(ev['store_result'], ensure_ascii=False)}"
                 print(
                     f"  -> {ev.get('event')} | state={ev.get('state')} "
                     f"phase={ev.get('phase')}{extra}",

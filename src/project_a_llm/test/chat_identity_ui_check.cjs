@@ -21,6 +21,7 @@ const context = vm.createContext({console, Date, JSON, Number, Set,
     requests.push([path,options?.body && JSON.parse(options.body)]);
     return {ok:true,json:async()=>path==='/api/session'?{session_id:'new-session'}:
       path==='/api/voice/devices'?{devices:[{id:'',label:'預設'},{id:'wasapi:14',label:'Windows 測試麥克風'}],warnings:[]}:
+      path==='/api/tts'?{settings:{engine:'windows',speaker_id:58,speed:1.25,loudnorm:true,target_lufs:-13.5,gain_db:0,split_clauses:false},kokoro:{installed:true,variant:'kokoro-multi-lang-v1_1'},worker_ready:true}:
       path==='/api/identity'?{ok:true}:{session_id:'test-session',actor:'',identity_source:'speaker',
         speaker_diagnostics:{status:'unknown',score:.61,threshold:.65,score_gap:.02,scores:{second:.59,first:.61}},
         busy:false,voice:{active:false,phase:'off'},turns:[],events:[],service_ready:true}};
@@ -38,6 +39,15 @@ const context = vm.createContext({console, Date, JSON, Number, Set,
   assert(element('speakerScoreMetrics').textContent.includes('最高分低於門檻'));
   vm.runInContext("renderSpeakerScores({status:'unavailable'})",context);
   assert.equal(element('speakerScores').hidden,true);
+  const voiceState = {session_id:'test-session', actor:'U_A', busy:false, assistant_name:'Computer',
+    voice:{active:true, phase:'speaking_final', wake_name:'Computer', interruptible:true}, turns:[], events:[]};
+  context.voiceState = voiceState;
+  vm.runInContext('render(voiceState)',context);
+  assert.equal(element('wakeHelpName').textContent,'Computer');
+  assert.equal(element('voicePhase').textContent,'正在回答（可叫 Computer 打斷）');
+  voiceState.voice.phase='interruption_reply';
+  vm.runInContext('render(voiceState)',context);
+  assert.equal(element('voicePhase').textContent,'怎麼了？');
   element('identityBypass').checked=true;
   element('bypassActor').value='U_A';
   await element('applyIdentity').onclick();
@@ -47,5 +57,15 @@ const context = vm.createContext({console, Date, JSON, Number, Set,
   element('actor').value='U_B';
   await element('actor').onchange();
   assert.equal(requests.find(([path])=>path==='/api/session')[1].user_id,'U_B');
-  console.log('PASS chat UI microphone selection, score ranking/expiry and identity controls');
+  element('ttsPreset').value='80';
+  element('ttsPreset').onchange();
+  assert.equal(element('ttsSpeakerId').value,'80');
+  element('ttsSpeed').value='1.4';
+  element('ttsSpeed').oninput();
+  assert.equal(element('ttsSpeedNum').value,'1.4');
+  await element('ttsSave').onclick();
+  const ttsSaveReq=requests.filter(([path,b])=>path==='/api/tts'&&b?.action==='save').at(-1)[1];
+  assert.equal(ttsSaveReq.settings.speaker_id,80);
+  assert.equal(ttsSaveReq.settings.speed,1.4);
+  console.log('PASS chat UI microphone selection, score ranking/expiry, identity controls, TTS settings and interruption labels');
 })().catch(error=>{console.error(error);process.exitCode=1});

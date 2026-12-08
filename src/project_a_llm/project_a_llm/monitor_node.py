@@ -52,7 +52,7 @@ class Monitor(Node):
         window = canvas.create_window(0, 0, window=self.board, anchor="nw")
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure(window, width=e.width))
         self.board.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
-        for col in range(3):
+        for col in range(6):
             self.board.columnconfigure(col, weight=1, uniform="zone")
         self.received = False
         self.sub = self.create_subscription(String, TOPIC, self.receive, QoSProfile(
@@ -66,8 +66,8 @@ class Monitor(Node):
     def receive(self, msg):
         try:
             data = json.loads(msg.data)
-            users = {u["user_id"]: u["name"] for u in data["users"]}
-            zone_owners = {u.get("storage_zone"): u["name"] for u in data["users"]}
+            users = {u["user_id"]: u["name"] for u in data.get("users", [])}
+            zone_owners = {u.get("storage_zone"): u["name"] for u in data.get("users", [])}
             zone_slots = defaultdict(list)
             known = set()
             locations = data.get("locations")
@@ -88,11 +88,11 @@ class Monitor(Node):
             return
         for child in self.board.winfo_children():
             child.destroy()
-        layout = {zone: (0, i, 1) for i, zone in enumerate(STORAGE_ZONES)}
-        left, front, right = DELIVERY_LOCATIONS
-        layout.update({left: (1, 0, 1), WORKTOP: (1, 1, 1), right: (1, 2, 1), front: (2, 1, 1)})
+        layout = {zone: (0, 1 + i * 2, 2) for i, zone in enumerate(STORAGE_ZONES)}
+        left, right = DELIVERY_LOCATIONS
+        layout.update({left: (1, 0, 2), WORKTOP: (1, 2, 2), right: (1, 4, 2)})
         for index, zone in enumerate(sorted(zone_slots.keys() - layout.keys()), start=3):
-            layout[zone] = (index, 0, 3)
+            layout[zone] = (index, 0, 6)
         for zone, (grid_row, column, span) in layout.items():
             if zone not in zone_slots:
                 continue

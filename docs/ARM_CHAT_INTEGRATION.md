@@ -1,6 +1,6 @@
 # 語音／LLM、3D 手臂與資料庫連動
 
-更新於 2026-11-30。這是目前模擬實作；沿用 [ARM_API_V1.md](ARM_API_V1.md)，不控制實體手臂。
+更新於 2026-12-01。這是目前模擬實作；沿用 [ARM_API_V1.md](ARM_API_V1.md)，不控制實體手臂。
 
 ## 啟動與操作
 
@@ -9,7 +9,7 @@
 ```bash
 cd /mnt/d/Robotics/project_a_ws
 source /opt/ros/humble/setup.bash
-colcon build --packages-select project_a_llm --symlink-install
+colcon build --base-paths src --symlink-install --packages-select workbench_interfaces project_a_arm_node project_a_llm
 source install/setup.bash
 python3 scripts/chat_demo.py
 ```
@@ -102,6 +102,8 @@ Chat action_result／模型工具結果為原 tasks，加 `execution=simulated_c
 
 ## 驗證入口
 
+下方標日期的舊制驗收保留當時的配置。現行位置和示範物品見[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)與[預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。
+
 ```bash
 python3 -m pytest src/project_a_llm/test/test_arm_sim.py src/project_a_llm/test/test_arm_tracking.py src/project_a_llm/test/test_chat_core.py src/project_a_llm/test/test_chat_actions.py -q
 python3 src/project_a_llm/test/arm_chat_live_smoke.py
@@ -118,6 +120,8 @@ Ubuntu-D colcon 建置成功；手臂、追蹤、模型工具及語音單元測�
 
 ### 2026-11-30 三人工作台驗收紀錄
 
+以下記錄早期三人配置。現行配置和結果見 [兩區兩位使用者驗收](#兩區兩位使用者驗收)。
+
 | 項目 | 實際結果 |
 | --- | --- |
 | 配置與 SQLite 遷移 | 本機正式庫由 2 人、6 個位置升級為 3 人、10 個位置。原有 3 筆物品與歸位規則已核對，當時 C 區空置。舊版通用交付位置會對應前交付區，已以遷移測試驗證。備份檔為 `data/workbench.before-abc.sqlite3`。 |
@@ -130,8 +134,20 @@ Ubuntu-D colcon 建置成功；手臂、追蹤、模型工具及語音單元測�
 
 ### 三區多物品驗收紀錄
 
+以下記錄上一版三區配置。
+
 本機資料庫已將舊格位合併成 A、B、C，並更新既有物品的目前位置和歸位區。A 收納筆 P01 和橡皮擦 E01，B 收納尺 R01，C 收納計算機 CAL01。七個現行位置含三個收納區、工作檯桌面與三個交付區。合併前備份為 `data/workbench.before-zone-merge.sqlite3`。
 
 Ubuntu-D 建置成功，84 項功能測試通過。ROS 整合測試用副本確認 Inventory 能在 A 查到兩件物品，也能把筆放回已有橡皮擦的 A 並寫回 SQLite。左、前、右交付區仍可逐一搬運和查詢。瀏覽器確認 3D 的來源與目的地各有七個選項，A 區同時顯示兩件物品。實體手臂與現場驗收仍待進行。
 
 Jarvis 文字整合測試確認清桌會將筆和橡皮擦逐件放回同一個 A 區。切換為 `U_C` 後，「請把我的計算機拿到右交付區」會從 C 派送 CAL01，收到模擬完成與 SQLite 寫回確認。
+
+### 兩區兩位使用者驗收
+
+2026-12-01，本機正式庫合併回 A／B，使用者統一登記為員工A `U_A`（A 區：筆 P01、橡皮擦 E01）與員工B `U_B`（B 區：尺 R01、計算機 CAL01）。SQLite 遷移保留既有四個物品 ID，將計算機轉給 `U_B`，並把其登記位置及預設歸位區改成 B。資料庫通過完整性與外鍵檢查，備份位於 `data/workbench.before-ab.sqlite3`。
+
+Ubuntu-D 建置成功，84 項功能測試通過。現行工作檯、兩個收納區和三個交付區共六個位置。實體手臂及現場聲紋仍待驗收。
+
+三個交付區均通過 ROS 搬運、SQLite 寫回及 Inventory 查詢驗證。3D 瀏覽器確認選單有六個位置，A 與 B 各顯示兩件物品。
+
+Jarvis 的手動和測試身分選單均顯示兩位使用者，已移除的帳號在建立會話及切換測試身分時均遭拒。以 `U_B` 說「請把我的計算機拿到右交付區」後，模擬手臂從 B 搬運 CAL01，並收到 SQLite 完成回執。

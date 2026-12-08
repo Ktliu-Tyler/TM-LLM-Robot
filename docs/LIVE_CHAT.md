@@ -1,28 +1,32 @@
 # Jarvis：工作台控制室的語音對話 Agent
 
-從開啟主控台到聲紋設定、文字／語音測試、關閉與排錯，請依 [完整操作指南](CONSOLE_USER_GUIDE.md)。主控台已支援模擬聲紋節點啟停、即時觀測及 Jarvis 啟動時的身分來源選擇。
+從開啟主控台到聲紋設定、文字／語音測試、關閉與排錯，請依 [完整操作指南](CONSOLE_USER_GUIDE.md)。主控台支援手動、模擬和真實聲紋身分來源。主要節點與檔案見 [現行配置與程式索引](CURRENT_WORKSPACE.md)。
 
-跨組對接請參考 [現行完整架構圖](NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](NODE_API_CONTRACTS.md)，兩份文件已同步 2026-11-30 本機配置。
+跨組對接請參考 [現行完整架構圖](NODE_ARCHITECTURE.md) 與 [API／JSON 對接規格](NODE_API_CONTRACTS.md)，兩份文件已同步 2026-12-01 本機配置。
 
-獨立聲紋／方向模擬 Topic 與對話整合方式見 [SPEAKER_IDENTITY.md](SPEAKER_IDENTITY.md)。啟用 `use_speaker_identity:=true` 可讓每輪文字結合外部觀測的 user ID、位置與方向，預設仍使用手動選人。
+獨立聲紋／方向模擬 Topic 與對話整合方式見 [SPEAKER_IDENTITY.md](SPEAKER_IDENTITY.md)。預設為手動選人。可在主控台切換身分來源，或以 `speaker_source:=mock`、`voice_detect` 指定外部觀測。
 
-2026-11-17。新版節點為 `/workbench_chat`，舊版 `/workbench_agent` 保留。控制室入口 **http://localhost:8765**，內嵌 Jarvis 對話與 API 監控；獨立監控仍可從 **http://localhost:8767** 開啟。
+連續對話節點為 `/workbench_chat`，`/workbench_agent` 提供單次指令相容入口。控制室入口 **http://localhost:8765**，內嵌 Jarvis 對話與 API 監控；獨立監控仍可從 **http://localhost:8767** 開啟。
 
 新版承接舊輸入／結果 Topic，提供自然對話、上下文、資料庫查詢、語音喚醒及可打斷的最終朗讀。新版已加入拿取、放置、歸位、清理桌面、設定歸位規則與位置登記，沿用既有 Inventory 與手臂 Topic。語音喚醒不是身分驗證；執行動作前須選擇使用者。
 
 ## 操作方式
 
-1. 在控制室「節點管理」啟動資料庫狀態與「Jarvis 對話 Agent（新版／含搬運）」。示範啟動器會自動啟動這兩項。
-2. 在內嵌 Jarvis 面板選「小安 U_A」，按「開始新對話」，再按「啟用 Jarvis 喚醒」。等待載入完成。
+1. 執行副本示範後，確認「資料庫狀態」、「3D 手臂模擬」與「Jarvis 對話 Agent」在線。手動啟動時，請選用資料庫狀態的「3D 手臂連動」。
+2. 在內嵌 Jarvis 面板選「員工A U_A」，按「開始新對話」，再按「啟用語音喚醒」。等待載入完成。
 3. 待機時說 **Jarvis**，短暫停頓，畫面顯示聆聽後再說「我的筆在哪裡？」。問題說完停頓約 0.9 秒即可，不必按錄音鍵。
 4. 回答播完會自動續聽，可追問「那它的預設歸位位置呢？」。
-5. **最終答案朗讀中**，再次說 Jarvis：立即停止播放，接著可說新問題。處理中的等待提示不接受此喚醒打斷。
+5. **最終答案朗讀中**，再次說目前的喚醒詞。助理會停止原本的播報，接著說「怎麼了？」並開始聽。聽完提示再說新問題。處理中的等待提示暫停喚醒偵測。
 6. 說「任務結束」（也接受「結束任務」「結束語音對話」），或約 60 秒沒有有效輸入，會回到只偵測名字的待機狀態。
 7. 按「關閉麥克風」才會完全關閉音訊程序；待機仍需收音以偵測名字。頁面重整不會自行關掉後端麥克風。
 
 使用英文發音 Jarvis 或 Hey Jarvis。名字辨識使用獨立的本機 KWS 模型，不讓 LLM 猜測是否喚醒。個人口音、噪音及外放回音仍需現場驗收；建議先用耳機。系統不具備完整聲學回音消除，朗讀時會將回答內的喚醒名字替換成「助理」，降低自我喚醒機會。
 
-使用者可連續輪流交談；只有最終答案播放階段及待機階段允許 KWS 喚醒。ASR、LLM 推論、工具查詢及「正在處理」提示期間，名字不會中止正在執行的請求。按「關閉麥克風」會停止後續播放／收音，但已開始的模型與工具輪次仍可能完成並顯示在畫面。
+助理的名字取自目前會話啟用的喚醒詞。員工A、員工B是工作台使用者。若把喚醒詞改成 Computer 並重新啟用，問「你叫什麼名字」就會收到「我是 Computer」。這句短介紹播放時暫停喚醒偵測，讓助理能讀出自己的名字。
+
+已在控制室驗證 `U_A` 的文字提問仍保留使用者身分，助理回答 Jarvis。另用隔離的虛擬麥克風送入同一問題，確認自訂 Computer 時經 ASR 辨識、答覆並送入 TTS；停止麥克風後該會話保留名稱，新會話預設為 Jarvis。
+
+待機和可打斷的最終回答共用同一個喚醒詞。改成 Computer 並再次啟用語音後，兩個階段都叫 Computer。狀態列會顯示已套用的名字。ASR、LLM 推論、工具查詢及提示播放期間暫停喚醒偵測。按「關閉麥克風」會停止後續播放／收音，但已開始的模型與工具輪次仍可能完成並顯示在畫面。
 
 ## 啟動測試控制室
 
@@ -31,18 +35,18 @@
 ```bash
 cd /mnt/d/Robotics/project_a_ws
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install --packages-select workbench_interfaces project_a_llm
+colcon build --base-paths src --symlink-install --packages-select workbench_interfaces project_a_arm_node project_a_llm
 source install/setup.bash
 python3 scripts/chat_demo.py
 ```
 
-開啟 [工作台控制室](http://localhost:8765)。啟動器以 SQLite backup 複製工作台資料到臨時目錄，在 **ROS domain 88** 啟動 admin，由 admin 管理 state 與 chat，因此可直接在控制室切換新舊 Agent。state 使用副本的模擬模式。Ctrl+C 關閉控制室與它管理的節點，並清除副本。
+開啟 [工作台控制室](http://localhost:8765)。啟動器以 SQLite backup 複製工作台資料到臨時目錄，在 **ROS domain 88** 啟動 admin，由 admin 啟動 state、arm_sim 與 chat。state 使用 SQLite 副本及 `arm_simulation`，依手臂事件寫入並回報。Ctrl+C 關閉控制室與它管理的節點，並清除副本。
 
 domain 88 必須留給這個測試；不要同時在該 domain 啟動第二個 state。控制室已運行時，再次執行啟動器只顯示網址，不接管或重啟原程序。若舊獨立 8767 示範仍在運行，先在其啟動終端 Ctrl+C 再啟動新版控制室。
 
 ```bash
 # 自訂埠與未使用的 ROS domain
-PROJECT_A_ADMIN_PORT=8775 PROJECT_A_CHAT_PORT=8777 PROJECT_A_CHAT_DOMAIN=89 python3 scripts/chat_demo.py
+PROJECT_A_ADMIN_PORT=8775 PROJECT_A_CHAT_PORT=8777 PROJECT_A_ARM_PORT=8778 PROJECT_A_CHAT_DOMAIN=89 python3 scripts/chat_demo.py
 ```
 
 使用原本的正式架構時，沿用既有 domain 及資料庫設定：
@@ -54,7 +58,7 @@ ros2 run project_a_llm admin
 
 從控制室啟動所需節點。啟動 Jarvis 會停止由同一控制室管理的舊 Agent，啟動舊 Agent 也會停止 Jarvis；若另一版本是外部終端啟動，控制室會要求先在原終端停止，不強制殺掉未知程序。切換會清除被停止節點的 RAM 對話。
 
-目前 Windows 有既有 8766 portproxy，因此本版使用 8767，沒有改動轉發或防火牆。
+HTTP 預設埠為控制室 8765、Jarvis 8767、手臂模擬器 8768。
 
 ## 音訊依賴與配置
 
@@ -70,9 +74,9 @@ ros2 run project_a_llm admin
 python3 scripts/setup_jarvis_voice.py
 ```
 
-此腳本安裝 sherpa-onnx 2.0.1、sentencepiece 0.2.3 到指定 ASR venv，下載官方 English 3.3M KWS 模型到 `~/.cache/project_a/kws/`；不提交模型權重至 Git。首次 ASR 載入會下載／使用 Hugging Face 快取的 Qwen3-ASR-0.6B。
+此腳本安裝 sherpa-onnx 2.0.1、sentencepiece 0.2.3 到指定 ASR venv，下載官方 English 3.3M KWS 模型到 `~/.cache/project_a/kws/`，並下載官方中英雙語 `kokoro-multi-lang-v1_1` 神經 TTS 模型到 `~/.cache/project_a/tts/`；不提交模型權重至 Git。首次 ASR 載入會下載／使用 Hugging Face 快取的 Qwen3-ASR-0.6B。
 
-系統另需 `pulseaudio-utils`（parec、paplay）、`icu-devtools`（uconv）、Windows 已安裝的中文 TTS 語音。WSLg 的 RDPSource 取得 Windows 預設麥克風；Windows TTS 先產生臨時 WAV，WSLg 播放程序負責輸出及立即取消，臨時檔案在播完或中止後刪除。
+系統另需 `pulseaudio-utils`（parec、paplay）、`icu-devtools`（uconv）、`ffmpeg`（EBU R128 `loudnorm` 響度正規化與防破音限幅）。WSLg 的 RDPSource 取得 Windows 預設麥克風，或可選 Windows WASAPI 裝置。預設透過常駐極速 Windows WinRT（優先 `Microsoft Zhiwei` 男聲）合成並正規化 WAV 交由 WSLg `paplay` 播放，打斷時終止播放程序；主控台「語音輸出設定」（`GET/POST /api/tts`）可即時調整語速（預設 `1.25x`）、目標響度 LUFS、增益 dB 或切換選用 `kokoro` 神經男聲，並直接在網頁試聽。工作樹的新語音入口與目前服務版本見 [現行配置與程式索引](CURRENT_WORKSPACE.md#內部模組腳本與資料)。
 
 | 環境變數 | 預設／用途 |
 | --- | --- |
@@ -82,11 +86,17 @@ python3 scripts/setup_jarvis_voice.py
 | PROJECT_A_ASR_DEVICE | 有 CUDA 時 cuda:0，否則 cpu；記憶體不足可指定 cpu |
 | PROJECT_A_ASR_THREADS | 6，CPU 運算執行緒 |
 | PROJECT_A_VOICE_SOURCE | RDPSource |
-| PROJECT_A_VOICE_RMS | 0.012；太吵提高、聲音太小降低 |
+| PROJECT_A_VOICE_RMS | 未指定時依環境底噪自動調適（最低 `0.0003`）並搭配 `Silero VAD` 偵測人聲；可手動指定固定門檻 |
 | PROJECT_A_VOICE_IDLE_SECONDS | 60；只計算等待使用者輸入時間，不計模型／播報耗時 |
 | PROJECT_A_WAKE_THRESHOLD | 0.25；提高會較難喚醒，需現場校準 |
 | PROJECT_A_KWS_MODEL_DIR | `~/.cache/project_a/kws/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01` |
 | PROJECT_A_TTS_SINK | 未指定時使用 PulseAudio 預設輸出；測試可指定虛擬輸出 |
+| PROJECT_A_TTS_ENGINE | `windows`（預設，常駐極速）或 `kokoro` |
+| PROJECT_A_TTS_SPEAKER_ID | `58`（選用 Kokoro 時的男聲預設，`58–102` 為男聲） |
+| PROJECT_A_TTS_SPEED | `1.25`（預設語速倍率，可調 `0.70–2.00`） |
+| PROJECT_A_TTS_TARGET_LUFS | `-13.5`（`ffmpeg loudnorm` 目標響度） |
+| PROJECT_A_TTS_GAIN_DB | `0.0`（額外增益 dB） |
+| PROJECT_A_TTS_CONFIG | 預設 `~/.config/project_a/tts_settings.json` |
 
 這些配置在啟動控制室／chat 前設定。第一次初始化包含 ASR 暖機，完成後才進入待機。LLM 思考模式可在啟用喚醒前勾選，語音會話中固定不變。
 
@@ -102,11 +112,11 @@ python3 scripts/setup_jarvis_voice.py
 | 把尺的預設位置改為 B | set_home：修改收納規則 |
 | 將我的筆的位置登記為工作檯桌面 | move：只更新位置紀錄，不搬運 |
 
-清理桌面只處理工作檯桌面。A／B／C 區分屬 U_A／U_B／U_C。放置可選物品預設儲位、工作檯桌面、左交付區、前交付區、右交付區。要求交付時請說出方向，例如「把我的筆放到左交付區」。問「交付區有什麼」會查三區。模型可由歷史理解「它」，設定歸位規則仍要求當輪明確說出物品與位置。
+Jarvis 的提示詞、工具和 Inventory 使用同一份[工作台位置規格](WORKBENCH_LOCATION_SPEC.md)及[預設物品規格](WORKBENCH_DEFAULT_INVENTORY.md)。清理桌面只處理 Workbrench。交付請明確說左或右，工具會把中文轉成 Place_L 或 Place_R。「交付區有什麼」查這兩區。設定歸位要求當輪明確說明物品與格號。歷史訊息可辨認「它」，物品現址與原始儲位以本輪 Inventory 查詢為準。
 
 同一輪完全相同的動作參數只執行一次；服務逾時後不自動重送。這是記憶體內防重，並非跨重啟的持久交易。一般模式回傳 execution=dispatched，表示已發布 Topic，尚未得到手臂完成回報；模擬模式為 simulated，且不發布手臂命令。set_home / move 即使在一般模式也會更新所選資料庫。
 
-叫 Jarvis 打斷、任務結束、關閉麥克風都不是機械手臂急停，不能撤回已派送命令。現行 [3D 連動](ARM_CHAT_INTEGRATION.md) 使用 v1 JSON Topic 完成／失敗／取消回報，state 按里程碑更新 DB，Chat 等待終態與資料庫回執；尚非 ROS Action 型別。新版 chat_demo 自動啟動此模式及模擬手臂；緊急停止使用 3D 頁控制按鈕。
+用喚醒詞打斷播報、任務結束、關閉麥克風都不是機械手臂急停，不能撤回已派送命令。現行 [3D 連動](ARM_CHAT_INTEGRATION.md) 使用 v1 JSON Topic 完成／失敗／取消回報，state 按里程碑更新 DB，Chat 等待終態與資料庫回執；尚非 ROS Action 型別。新版 chat_demo 自動啟動此模式及模擬手臂；緊急停止使用 3D 頁控制按鈕。
 
 ## 實際架構
 
@@ -118,8 +128,8 @@ python3 scripts/setup_jarvis_voice.py
 flowchart TD
     UI[工作台控制室 8765] --> MGMT[admin：新版／舊版互斥管理]
     UI --> PANEL[內嵌 Jarvis 對話及 API 監控 8767]
-    MIC[Windows 麥克風 / WSLg] --> AUDIO[音訊 worker / RAM 緩衝]
-    AUDIO --> KWS[sherpa-onnx：Jarvis 關鍵字]
+    MIC[WSL PulseAudio 或 Windows WASAPI] --> AUDIO[音訊 worker / RAM 緩衝]
+    AUDIO --> KWS[sherpa-onnx：目前會話的喚醒詞]
     AUDIO --> ASR[Qwen3-ASR-0.6B / 繁體轉換]
     KWS --> VOICE[語音狀態機：待機／對話／最終朗讀]
     ASR --> VOICE
@@ -129,23 +139,27 @@ flowchart TD
     CHAT <--> INV[Inventory Service / 查詢、規則、搬運規劃]
     INV --> DB[(SQLite)]
     CHAT -->|一般模式：派送| ARM[/project_a/arm/command]
-    INV -->|模擬模式：更新位置| DB
+    CHAT -->|3D 連動：arm/v1/command| SIM[workbench_arm_sim]
+    SIM -->|arm/v1/event| INV
+    INV -->|workbench/arm_result：提交後回執| CHAT
     CHAT --> RESULT[/project_a/agent/result]
     CHAT --> TRACE[/project_a/chat/trace]
     TRACE --> PANEL
     TRACE --> LOG[控制室 Jarvis 日誌]
     CHAT -->|最終文字| VOICE
-    VOICE --> WAV[Windows TTS → 臨時 WAV]
+    VOICE --> WAV[常駐 Windows TTS / loudnorm → WAV]
     WAV --> PLAYER[可取消的 paplay]
     KWS -->|僅最終朗讀時| PLAYER
     PLAYER -->|播完或被打斷| VOICE
 ```
 
-語音狀態：`loading_asr → waiting_wake → listening → recognizing → processing → speaking_final → listening`。`speaking_final + Jarvis → interrupted → listening`；`任務結束 / idle_timeout → waiting_wake`；按關閉麥克風則進入 `off`。
+一般語音輪次依序經過 `loading_asr → waiting_wake → listening → recognizing → processing → speaking_final → listening`。最終播報期間叫已套用的喚醒詞，會進入 `interrupted → interruption_reply → listening`。`interruption_reply` 朗讀「怎麼了？」。此提示播放完後從新的音訊開始收聽。`任務結束 / idle_timeout → waiting_wake`，關閉麥克風進入 `off`。
 
-等待超過約 4 秒時最多播報一次處理提示；提示不加入模型歷史，也不是完成證據。只朗讀最終 assistant 訊息，不讀 thinking 或工具前言。語音模式提示模型通常用一到三句口語回答，使用者要求細節仍可展開；沒有固定意圖分類表或每輪強制確認。
+以虛擬音訊測試 Computer，已驗證它能在原回答播放中觸發打斷，助理播出「怎麼了？」後會接收下一句，並保留原本的對話上下文。
 
-ASR 的音量端點偵測使用 100 ms 音框、900 ms 靜音結句、單句約 15 秒上限；PulseAudio 收音延遲設定為 100 ms。保留喚醒判定後、播放器停止期間的音框，排除喚醒詞尾音。先叫名字並短暫停頓再說問題；連在同一句且沒有停頓的辨識不保證。音訊環形緩衝最多約 40 秒，只在 RAM；未喚醒的音訊不送完整 ASR 或 LLM，也不保存錄音。
+等待超過約 4 秒時最多播報一次處理提示。處理提示屬於介面狀態，模型內容只朗讀最後的 assistant 回答。語音模式提示模型通常用一到三句口語回答，使用者要求細節仍可展開。
+
+ASR 的音量端點偵測使用 100 ms 音框、900 ms 靜音結句、單句約 15 秒上限。PulseAudio 收音延遲設定為 100 ms。從待機喚醒後可使用喚醒判定之後的音框；打斷播報則等「怎麼了？」播完，再從新的音框開始收音。音訊環形緩衝最多約 40 秒，只在 RAM。未喚醒的音訊用於喚醒偵測，喚醒後才送入 ASR 和 LLM。
 
 ## 舊 ROS 架構的接法
 
@@ -156,7 +170,8 @@ ASR 的音量端點偵測使用 100 ms 音框、900 ms 靜音結句、單句約 
 | `/project_a/speech/command` String | 從舊 input 進來的結果仍發送，供既有 speaker 使用；Jarvis 麥克風對話由自身播放器處理，不重複發布 |
 | `/project_a/workbench/inventory` | 沿用原 srv 型別，支援查詢與六種工作台動作 |
 | `/project_a/chat/trace` String | 模型、工具與 voice_* 事件；控制室寫入 chat 日誌 |
-| `/project_a/arm/command` | 一般模式發布 place_object / return_object；模擬模式不發布 |
+| `/project_a/arm/command` | 一般模式發布相容的 place_object／return_object |
+| `/project_a/arm/v1/command`、`/project_a/workbench/arm_result` | 3D 模式透過 v1 逐件搬運並等待 SQLite 終態，詳見 [3D 連動](ARM_CHAT_INTEGRATION.md) |
 
 控制室的模擬語音仍經 mock_speech 進正式 input；舊 microphone 單次錄音也可以送到新版。使用 Jarvis 喚醒時不需啟動舊 microphone 或 speaker。不要手動同時啟動兩個版本；新版偵測到舊節點時不處理正式 input，控制室互斥管理是主要切換機制。
 
@@ -184,13 +199,15 @@ ROS_DOMAIN_ID=88 ros2 topic echo /project_a/chat/trace std_msgs/msg/String --ful
 
 ## 原始碼與驗證
 
-`U_C` 身分切換、計算機從 C 搬到右交付區，以及 SQLite 回執結果見 [三區多物品驗收紀錄](ARM_CHAT_INTEGRATION.md#三區多物品驗收紀錄)。
+舊版 U_B 身分切換與 SQLite 回執的驗收紀錄見 [兩區兩位使用者驗收](ARM_CHAT_INTEGRATION.md#兩區兩位使用者驗收)。
 
 | 檔案 | 用途 |
 | --- | --- |
 | [chat_node.py](../src/project_a_llm/project_a_llm/chat_node.py) | ROS 相容入口、HTTP、session、trace |
 | [chat_core.py](../src/project_a_llm/project_a_llm/chat_core.py) | 自然對話、Ollama 串流、查詢與動作工具迴圈 |
-| [chat_voice.py](../src/project_a_llm/project_a_llm/chat_voice.py) | 喚醒／對話／打斷／閒置狀態機及 TTS |
+| [chat_voice.py](../src/project_a_llm/project_a_llm/chat_voice.py) | 喚醒／對話／打斷／閒置狀態機及分段串流播放 |
+| [jarvis_tts.py](../src/project_a_llm/project_a_llm/jarvis_tts.py) | TTS 參數管理、LRU 快取、`ffmpeg` 響度正規化與備援 |
+| [jarvis_tts_worker.py](../src/project_a_llm/project_a_llm/jarvis_tts_worker.py) | 常駐 `sherpa-onnx` Kokoro v1.1 中英雙語合成 worker |
 | [chat_audio_worker.py](../src/project_a_llm/project_a_llm/chat_audio_worker.py) | 持續音訊環形緩衝、端點判斷、ASR |
 | [chat_kws.py](../src/project_a_llm/project_a_llm/chat_kws.py) | Jarvis／Hey Jarvis 關鍵字模型 |
 | [chat.html](../src/project_a_llm/project_a_llm/chat.html) | 對話與 API 時序 |

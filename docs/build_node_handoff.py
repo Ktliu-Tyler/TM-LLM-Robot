@@ -143,8 +143,8 @@ NODE_ROWS = [
 ]
 
 ARCH = []
-ARCH.append(('update','2026-11-30 現行配置',
-    p('現行工作台由 U_A、U_B、U_C 分別使用 A／B／C 區，共用工作檯和左、前、右交付區。') +
+ARCH.append(('update','2026-12-01 現行配置',
+    p('現行工作台由 U_A、U_B 分別使用 A／B 區，共用工作檯和左、前、右交付區。') +
     p('chat_demo 預設啟動 3D 連動，Jarvis 透過手臂 v1 搬運，再等待 SQLite 回執。') +
     p('現行完整規格見 NODE_API_CONTRACTS.md 與 ARM_API_V1.md，實作驗收見 ARM_CHAT_INTEGRATION.md。以下各節記錄 2026-11-23 的交接草稿。')))
 ARCH.append(('scope','01 架構範圍與狀態',p('目前以 <b>workbench_chat 作為連續對話主節點</b>，資料庫由 workbench_state 提供服務。獨立聲紋節點先發布模擬身分與方位，與 ASR 文字在 chat 中結合。下圖依 2026-11-23 本機工作區程式整理，包含尚未提交的修改；不代表 GitHub 分支已同步。') + p('圖中的 ROS 節點、內部 Python 模組與外部系統分開標示。實線為已實作通路；「外部手臂執行器」是已有命令契約、接收端仍待整合的邊界。聲紋只有模擬發布端，沒有實際聲音辨識。','note')))
@@ -169,7 +169,7 @@ ARCH.append(('flows','06 查詢與執行流程',
     '<h3>聲紋身分與連續對話的關聯</h3>'+p('位置方向隨文字送進模型情境，但不能直接當作機器人座標。聲紋模式依 session 內的 user ID 分開模型歷史，未知身分不讀寫個人歷史、不退回手動身分。當輪處理期間即使新觀測到來，也不更改已固定的 actor。監控頁仍顯示全部輪次，並非權限隔離。')+p('目前配對依「文字提交時最新觀測」，尚無共用音訊片段 ID；多人重疊、ASR 延遲期間換人、世界座標與距離都不在目前契約內。','warn')))
 ARCH.append(('operations','07 啟動與交接順序',code('''cd /mnt/d/Robotics/project_a_ws
 source /opt/ros/humble/setup.bash
-colcon build --symlink-install --packages-select workbench_interfaces project_a_llm
+colcon build --symlink-install --packages-select workbench_interfaces project_a_arm_node project_a_llm
 source install/setup.bash
 # 各終端使用相同 ROS_DOMAIN_ID；測試使用未占用 domain 與資料庫副本。
 # 終端 1：將路徑替換為已建立的資料庫副本

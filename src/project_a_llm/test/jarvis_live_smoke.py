@@ -46,7 +46,8 @@ foreach ($item in $items) {
  } finally { $v.Dispose() }
 }
 '''
-            fixtures = [("wake", wake_name, "en-US"), ("query", "我的筆在哪裡？", "zh-TW"),
+            fixtures = [("wake", wake_name, "en-US"),
+                        ("query", "我的筆在哪裡？請詳細說明目前位置、物主、歸位位置和如何把它歸位。", "zh-TW"),
                         ("followup", "那它的預設歸位位置呢？", "zh-TW"), ("end", "任務結束", "zh-TW")]
             if arm_test:
                 fixtures[1] = ('query', '幫我把我的筆拿到工作檯桌面。', 'zh-TW')
@@ -130,14 +131,22 @@ foreach ($item in $items) {
             if arm_test:
                 assert any(e['kind']=='action_result' and e['result']['execution']=='simulated_completed' for e in first['events'])
                 with sqlite3.connect(dbpath) as db:
-                    assert db.execute("SELECT location FROM objects WHERE object_id='P01'").fetchone()[0]=='工作檯桌面'
+                    assert db.execute("SELECT location FROM objects WHERE object_id='P01'").fetchone()[0]=='Workbrench'
                 assert any(e['kind']=='arm_progress' for e in first['events'])
                 print('PASS voice -> LLM -> delayed arm -> DB -> final TTS', flush=True)
             print("ANSWER",first["turns"][-1].get("final"),flush=True)
             until(lambda s:"paplay --device "+sink in subprocess.check_output(
                 ["ps", "-eo", "args"], text=True), "final WAV playback started", 15)
             play("wake")
-            until(lambda s:any(e["kind"]=="voice_interrupted" for e in s["events"]), "Jarvis interrupts final playback", 15)
+            interrupted = until(lambda s:any(e["kind"]=="voice_interruption_reply" for e in s["events"]),
+                                f"{wake_name} interrupts and prompts", 15)
+            phases = interrupted["events"]
+            wake = [e for e in phases if e["kind"] == "voice_wake"][-1]
+            stopped = [e for e in phases if e["kind"] == "voice_interrupted"][-1]
+            prompt = [e for e in phases if e["kind"] == "voice_interruption_reply"][-1]
+            assert wake["keyword"] == wake_name and stopped["seq"] < prompt["seq"]
+            assert prompt["spoken_text"] == "怎麼了？" and not prompt["interruptible"]
+            until(lambda s:s["voice"]["phase"] == "listening", "listening after interruption prompt", 15)
             play("followup")
             second = until(lambda s:len(s["turns"])==2 and not s["busy"], "follow-up context")
             assert not second["turns"][-1]["error"]

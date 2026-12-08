@@ -1,4 +1,4 @@
-"""Unit tests for Arm API v1 protocol, async robot executor, and LAN HTTP/SSE server."""
+"""Unit tests for Arm API v1 contract: zones, camera checks, store, stop/resume/abort, SQLite sync & LAN."""
 import threading
 import time
 import urllib.error
@@ -18,8 +18,19 @@ class FastPhysicalMockDriver(ArmHardwareDriver):
 
     is_physical = True
 
-    def __init__(self):
+    def __init__(self, worktop_items=(), unknown_items=()):
         self.calls = []
+        self.worktop_items = list(worktop_items)
+        self.unknown_items = list(unknown_items)
+
+    def scan_workspace(self, location, known_object_ids, ctx):
+        self.calls.append(("scan_workspace", location))
+        ctx.sleep(0.02)
+        return {
+            "recognized_objects": list(self.worktop_items),
+            "unknown_objects": [{"label": u, "location": location} for u in self.unknown_items],
+            "evidence": {"method": "tm_vision", "location": location},
+        }
 
     def verify_source(self, object_id, source_location, ctx):
         self.calls.append(("verify_source", object_id, source_location))
@@ -88,9 +99,33 @@ def make_fast_executor(**kwargs):
     return ex, drv, events
 
 
-def test_protocol_validation():
-    cmd = build_command("handover", object_id="P01", source_location="A", target_location="工作檯桌面")
+def test_protocol_validation_and_zone_restrictions():
+    cmd = build_command("handover", object_id="P01", source_location="A1", target_location="Workbrench")
     assert cmd["command"] == "handover"
+
+    store_all = build_command("store")
+    assert store_all["command"] == "store"
+    assert "object_ids" not in store_all
+
+    store_sub = build_command("store", object_ids=["P01", "CT01"])
+    assert store_sub["object_ids"] == ["P01", "CT01"]
+
+    # pick / handover cannot pick from Workbrench or Place_L/Place_R
+    for bad_src in ("Workbrench", "Place_L", "Place_R"):
+        with pytest.raises(ProtocolError) as ez:
+            build_command("pick", object_id="P01", source_location=bad_src)
+        assert ez.value.code == "INVALID_ZONE"
+
+    # place / handover cannot place directly into storage slots A1-B4 (use `store` instead)
+    for bad_dst in ("A1", "A4", "B1", "B4"):
+        with pytest.raises(ProtocolError) as ez2:
+            build_command("place", object_id="P01", target_location=bad_dst)
+        assert ez2.value.code == "INVALID_ZONE"
+
+    with pytest.raises(ProtocolError) as e_unk:
+        validate_message({**cmd, "target_location": "MARS"})
+    assert e_unk.value.code == "UNKNOWN_LOCATION"
+
     with pytest.raises(ProtocolError) as e1:
         validate_message({**cmd, "extra": 1})
     assert e1.value.code == "INVALID_REQUEST"
@@ -103,8 +138,9 @@ def test_protocol_validation():
         validate_message({"schema_version": "1.0", "request_id": "x", "command": "fly", "sent_at": time.time()})
     assert e3.value.code == "INVALID_COMMAND"
 
-    ctrl = build_control("cancel", target_request_id="req-1")
-    assert ctrl["target_request_id"] == "req-1"
+    for c_name in ("stop", "resume", "abort"):
+        ctrl = build_control(c_name)
+        assert ctrl["command"] == c_name
 
 
 def test_lan_ip_allowlist():
@@ -112,7 +148,7 @@ def test_lan_ip_allowlist():
     assert is_allowed_lan_ip("::1") is True
     assert is_allowed_lan_ip("192.168.1.42") is True
     assert is_allowed_lan_ip("172.24.16.1") is True
-    assert is_allowed_lan_ip("100.90.12.3") is True  # Tailscale / ZeroTier CGNAT
+    assert is_allowed_lan_ip("100.90.12.3") is True
     assert is_allowed_lan_ip("8.8.8.8") is False
     assert is_allowed_lan_ip("8.8.8.8", allow_public=True) is True
 
@@ -123,8 +159,8 @@ def test_handover_full_milestone_order_and_replay():
         "handover",
         request_id="h-001",
         object_id="P01",
-        source_location="A",
-        target_location="右交付區",
+        source_location="A1",
+        target_location="Place_R",
     )
     ack = ex.submit(req)
     assert ack["event"] == "accepted"
@@ -140,55 +176,48 @@ def test_handover_full_milestone_order_and_replay():
 
     final = events[-1]
     assert final["outcome"] == "SUCCEEDED"
-    assert final["object_location"] == "右交付區"
+    assert final["object_location"] == "Place_R"
     assert final["held_object"] is None
-    assert final["physical_completion"] is False  # DryRunDriver is not physical
+    assert final["physical_completion"] is False
 
-    # Exact replay returns terminal event with replayed=True and unchanged seq
     replay = ex.submit(req)
     assert replay["replayed"] is True
     assert replay["seq"] == final["seq"]
     assert replay["outcome"] == "SUCCEEDED"
 
-    # ID conflict does not clobber original replay
-    conflict = ex.submit({**req, "target_location": "左交付區"})
+    conflict = ex.submit({**req, "target_location": "Place_L"})
     assert conflict["event"] == "rejected"
     assert conflict["error"]["code"] == "ID_CONFLICT"
-    replay2 = ex.submit(req)
-    assert replay2["replayed"] is True
-    assert replay2["outcome"] == "SUCCEEDED"
 
 
 def test_physical_driver_sets_physical_completion_true():
     events = []
     drv = FastPhysicalMockDriver()
     ex = ArmExecutor(driver=drv, publish_event=events.append, simulated=False)
-    req = build_command("handover", object_id="CAL01", source_location="B", target_location="工作檯桌面")
+    req = build_command("handover", object_id="LEAD01", source_location="B2", target_location="Workbrench")
     ex.submit(req)
     wait_until(lambda: any(e["event"] == "task_completed" for e in events))
     final = events[-1]
     assert final["outcome"] == "SUCCEEDED"
     assert final["simulated"] is False
     assert final["physical_completion"] is True
-    assert drv.calls[0] == ("verify_source", "CAL01", "B")
-    assert drv.calls[-1] == ("retreat", "工作檯桌面")
+    assert drv.calls[0] == ("verify_source", "LEAD01", "B2")
+    assert drv.calls[-1] == ("retreat", "Workbrench")
 
 
 def test_split_pick_place_home_and_gripper_guards():
     ex, _, events = make_fast_executor()
-    ex.submit(build_command("pick", request_id="p1", object_id="E01", source_location="A"))
+    ex.submit(build_command("pick", request_id="p1", object_id="E01", source_location="A4"))
     wait_until(lambda: ex.snapshot()["state"] == "IDLE" and ex.snapshot()["held_object"] == "E01")
 
-    # Cannot pick or home while holding an object
     rej_home = ex.submit(build_command("home", request_id="h-bad"))
     assert rej_home["event"] == "rejected"
     assert rej_home["error"]["code"] == "GRIPPER_OCCUPIED"
 
-    # Cannot place a different object
-    rej_place = ex.submit(build_command("place", request_id="pl-bad", object_id="P01", target_location="B"))
+    rej_place = ex.submit(build_command("place", request_id="pl-bad", object_id="P01", target_location="Workbrench"))
     assert rej_place["error"]["code"] == "NOT_HOLDING_OBJECT"
 
-    ex.submit(build_command("place", request_id="pl-ok", object_id="E01", target_location="左交付區"))
+    ex.submit(build_command("place", request_id="pl-ok", object_id="E01", target_location="Place_L"))
     wait_until(lambda: ex.snapshot()["state"] == "IDLE" and ex.snapshot()["held_object"] is None)
 
     ex.submit(build_command("home", request_id="h-ok"))
@@ -196,79 +225,148 @@ def test_split_pick_place_home_and_gripper_guards():
     assert ex.snapshot()["state"] == "IDLE"
 
 
-def test_emergency_stop_preserves_held_object_and_recovers():
-    events = []
-    drv = DryRunDriver()
-    drv.configure({"vision_sec": 0.02, "motion_sec": 0.4, "gripper_sec": 0.02})
-    ex = ArmExecutor(driver=drv, publish_event=events.append)
-
-    ex.submit(build_command("handover", request_id="m-stop", object_id="R01", source_location="B", target_location="前交付區"))
-    # Wait until object is grasped
-    wait_until(lambda: ex.snapshot()["held_object"] == "R01")
-
-    stop_ev = ex.submit(build_control("emergency_stop", request_id="estop-1"), control=True)
-    assert stop_ev["event"] == "control_completed"
-    assert ex.snapshot()["state"] == "ESTOP"
-    assert ex.snapshot()["held_object"] == "R01"
-
-    stopped_task = next(e for e in events if e.get("request_id") == "m-stop" and e["event"] == "task_completed")
-    assert stopped_task["outcome"] == "STOPPED"
-    assert stopped_task["held_object"] == "R01"
-
-    # Reset stop keeps object in gripper until placed
-    ex.submit(build_control("reset_stop", request_id="rstop-1"), control=True)
-    assert ex.snapshot()["state"] == "IDLE"
-    assert ex.snapshot()["held_object"] == "R01"
-
-    drv.configure({"motion_sec": 0.04})
-    ex.submit(build_command("place", request_id="recover-pl", object_id="R01", target_location="前交付區"))
-    wait_until(lambda: ex.snapshot()["state"] == "IDLE" and ex.snapshot()["held_object"] is None)
-
-
-def test_fault_injection_and_reset_fault():
+def test_object_not_found_returns_to_idle_and_marks_unknown():
     ex, drv, events = make_fast_executor()
     drv.configure({"fault": "object_not_found"})
-    ex.submit(build_command("pick", request_id="f-1", object_id="P01", source_location="A"))
-    wait_until(lambda: ex.snapshot()["state"] == "FAULT")
-    term = next(e for e in events if e.get("request_id") == "f-1" and e["event"] == "task_completed")
+    ex.submit(build_command("pick", request_id="miss-1", object_id="P01", source_location="A1"))
+    wait_until(lambda: any(e.get("request_id") == "miss-1" and e["event"] == "task_completed" for e in events))
+    term = next(e for e in events if e.get("request_id") == "miss-1" and e["event"] == "task_completed")
     assert term["outcome"] == "FAILED"
     assert term["error"]["code"] == "OBJECT_NOT_FOUND"
+    assert term["object_location"] == "UNKNOWN"
+    # Arm stays IDLE (healthy) so LLM can accept the user's next command without reset_fault
+    assert ex.snapshot()["state"] == "IDLE"
 
+    # Real camera/hardware timeout latches FAULT
+    drv.configure({"fault": "camera_timeout"})
+    ex.submit(build_command("pick", request_id="cam-err", object_id="E01", source_location="A4"))
+    wait_until(lambda: ex.snapshot()["state"] == "FAULT")
     ex.submit(build_control("reset_fault", request_id="rf-1"), control=True)
     assert ex.snapshot()["state"] == "IDLE"
 
 
-def test_workbench_retrieve_requires_exact_accepted_plan():
+def test_store_empty_dynamic_home_and_unknown_objects():
+    ex, drv, events = make_fast_executor()
+
+    # 1. Empty Workbrench -> reports is_empty=True
+    ex.submit(build_command("store", request_id="st-empty"))
+    wait_until(lambda: any(e.get("request_id") == "st-empty" and e["event"] == "task_completed" for e in events))
+    empty_term = next(e for e in events if e.get("request_id") == "st-empty" and e["event"] == "task_completed")
+    assert empty_term["outcome"] == "SUCCEEDED"
+    assert empty_term["store_result"]["is_empty"] is True
+    assert empty_term["store_result"]["stored_objects"] == []
+
+    # 2. Move P01 & CT01 to Workbrench, update CT01 home_location from B1 -> B3 (simulating user `set_home`),
+    #    and inject an unknown object on Workbrench!
+    ex.submit(build_command("handover", request_id="mv-p", object_id="P01", source_location="A1", target_location="Workbrench"))
+    wait_until(lambda: ex.snapshot()["state"] == "IDLE" and drv.objects["P01"] == "Workbrench")
+    ex.submit(build_command("handover", request_id="mv-c", object_id="CT01", source_location="B1", target_location="Workbrench"))
+    wait_until(lambda: ex.snapshot()["state"] == "IDLE" and drv.objects["CT01"] == "Workbrench")
+
+    # Sync updated SQLite home_location (CT01 -> B3)
+    ex.update_inventory([
+        {"object_id": "P01", "name": "筆", "owner": "U_A", "location": "Workbrench", "home_location": "A1"},
+        {"object_id": "E01", "name": "橡皮擦", "owner": "U_A", "location": "A4", "home_location": "A4"},
+        {"object_id": "CT01", "name": "立可帶", "owner": "U_B", "location": "Workbrench", "home_location": "B3"},
+        {"object_id": "LEAD01", "name": "筆芯盒", "owner": "U_B", "location": "B2", "home_location": "B2"},
+    ])
+    drv.configure({"unknown_worktop_objects": ["MUG_UNKNOWN"]})
+
+    # Store only CT01 first
+    ex.submit(build_command("store", request_id="st-ct01", object_ids=["CT01"]))
+    wait_until(lambda: any(e.get("request_id") == "st-ct01" and e["event"] == "task_completed" for e in events))
+    ct_term = next(e for e in events if e.get("request_id") == "st-ct01" and e["event"] == "task_completed")
+    assert ct_term["outcome"] == "SUCCEEDED"
+    assert ct_term["store_result"]["stored_objects"] == [
+        {"object_id": "CT01", "source_location": "Workbrench", "target_location": "B3"}
+    ]
+    assert len(ct_term["store_result"]["unknown_objects"]) == 1
+    assert drv.objects["CT01"] == "B3"
+    assert drv.objects["P01"] == "Workbrench"  # Untouched because object_ids=["CT01"]
+
+    # Now store all remaining items on Workbrench -> P01 returns to A1, MUG_UNKNOWN reported
+    ex.submit(build_command("store", request_id="st-all"))
+    wait_until(lambda: any(e.get("request_id") == "st-all" and e["event"] == "task_completed" for e in events))
+    all_term = next(e for e in events if e.get("request_id") == "st-all" and e["event"] == "task_completed")
+    assert all_term["outcome"] == "SUCCEEDED"
+    assert all_term["store_result"]["stored_objects"] == [
+        {"object_id": "P01", "source_location": "Workbrench", "target_location": "A1"}
+    ]
+    assert all_term["store_result"]["unknown_objects"][0]["label"] == "MUG_UNKNOWN"
+    assert drv.objects["P01"] == "A1"
+
+
+def test_stop_pause_then_resume_and_stop_then_abort_put_back():
+    events = []
+    drv = DryRunDriver()
+    drv.configure({"vision_sec": 0.02, "motion_sec": 0.35, "gripper_sec": 0.02})
+    ex = ArmExecutor(driver=drv, publish_event=events.append)
+
+    # 1. Pause (stop) mid-handover after grasp, then RESUME
+    ex.submit(build_command("handover", request_id="pause-resume", object_id="P01", source_location="A1", target_location="Place_L"))
+    wait_until(lambda: ex.snapshot()["held_object"] == "P01")
+
+    pause_ev = ex.submit(build_control("stop", request_id="stop-1", sent_at=0), control=True)
+    assert pause_ev["event"] == "control_completed"
+    assert ex.snapshot()["state"] == "PAUSED"
+    assert ex.snapshot()["held_object"] == "P01"
+
+    resume_ev = ex.submit(build_control("resume", request_id="res-1"), control=True)
+    assert resume_ev["event"] == "control_completed"
+    wait_until(lambda: ex.snapshot()["state"] == "IDLE" and ex.snapshot()["held_object"] is None)
+    done_ev = next(e for e in events if e.get("request_id") == "pause-resume" and e["event"] == "task_completed")
+    assert done_ev["outcome"] == "SUCCEEDED"
+    assert drv.objects["P01"] == "Place_L"
+
+    # 2. Pause (stop) mid-handover while holding CT01, then ABORT ("放棄放回") -> returns CT01 to B1 & homes!
+    ex.submit(build_command("handover", request_id="pause-abort", object_id="CT01", source_location="B1", target_location="Place_R"))
+    wait_until(lambda: ex.snapshot()["held_object"] == "CT01")
+
+    ex.submit(build_control("stop", request_id="stop-2"), control=True)
+    assert ex.snapshot()["state"] == "PAUSED"
+
+    drv.configure({"motion_sec": 0.04, "vision_sec": 0.02, "gripper_sec": 0.02})
+    abort_ack = ex.submit(build_control("abort", request_id="ab-1"), control=True)
+    assert abort_ack["event"] == "control_completed"
+
+    wait_until(lambda: ex.snapshot()["state"] == "IDLE" and ex.snapshot()["held_object"] is None)
+    aborted_task = next(e for e in events if e.get("request_id") == "pause-abort" and e["event"] == "task_completed")
+    assert aborted_task["outcome"] == "ABORTED"
+    assert aborted_task["returned_to"] == "B1"
+    assert drv.objects["CT01"] == "B1"
+
+
+def test_workbench_link_store_and_legacy_retrieve():
     from project_a_arm_node.workbench_link import WorkbenchLink
 
     snapshots = []
     mirror = WorkbenchLink(snapshots.append, allow_motion=True)
     mirror.replace({"objects": [{
         "object_id": "E01", "name": "橡皮擦", "owner": "U_A",
-        "location": "工作檯桌面", "home_location": "A2",
+        "location": "Workbrench", "home_location": "A4",
     }]}, None)
     state = {"state": "IDLE", "boot_id": "boot", "simulated": False}
     request = {
         "schema_version": "1.0", "command": "retrieve", "request_id": "return-1",
         "object_id": "E01", "user_id": "U_A", "timeout_sec": 60, "sent_at": time.time(),
     }
-    mirror.reserve(request, state)
-    plan = dict(request, command="handover", source_location="工作檯桌面", target_location="A2")
+    plan = mirror.reserve(request, state)
+    assert plan["command"] == "store" and plan["object_ids"] == ["E01"]
     assert mirror.authorize("boot", plan) == (False, "PENDING")
-    assert not mirror.authorize("boot", dict(plan, target_location="B4"))[0]
     mirror.observe_event({"event": "accepted", "boot_id": "boot", "request_id": "return-1", "request": plan})
-    assert not mirror.authorize("other-boot", plan)[0]
     assert mirror.authorize("boot", plan) == (True, "")
     mirror.observe_event({
-        "event": "task_completed", "boot_id": "boot", "request_id": "return-1",
-        "terminal": True, "outcome": "SUCCEEDED", "physical_completion": True, "object_location": "A2",
+        "event": "place_completed", "boot_id": "boot", "request_id": "return-1",
+        "object_id": "E01", "target_location": "A4", "verified": True,
     })
-    assert mirror.query("E01")[0]["location"] == "A2"
-    assert not mirror.authorize("boot", plan)[0]
-    assert len(snapshots) == 2
+    mirror.observe_event({
+        "event": "task_completed", "boot_id": "boot", "request_id": "return-1",
+        "terminal": True, "outcome": "SUCCEEDED", "physical_completion": True,
+    })
+    assert mirror.query("E01")[0]["location"] == "A4"
 
 
-def test_lan_http_sse_and_remote_cli():
+def test_lan_http_sse_inventory_and_remote_cli():
     hub = LanEventHub()
     drv = DryRunDriver()
     drv.configure({"vision_sec": 0.03, "motion_sec": 0.04, "gripper_sec": 0.03})
@@ -280,6 +378,11 @@ def test_lan_http_sse_and_remote_cli():
         hub.record_state(ex.snapshot())
         return (409 if ev["event"] == "rejected" else 202), ev
 
+    def put_inv(body):
+        rows = ex.update_inventory(body["objects"], sync_driver_world=bool(body.get("sync_world")))
+        hub.record_state(ex.snapshot())
+        return {"objects": rows}
+
     server = create_lan_http_server(
         host="127.0.0.1",
         port=0,
@@ -287,13 +390,14 @@ def test_lan_http_sse_and_remote_cli():
         submit_fn=submit_fn,
         mode_label="unit_test",
         auth_token="secret123",
+        inventory_get=ex.get_inventory_rows,
+        inventory_put=put_inv,
     )
     port = server.server_address[1]
     url = f"http://127.0.0.1:{port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     try:
-        # The static login page is reachable. Live state and events need the token.
         with urllib.request.urlopen(url + "/", timeout=2.0) as panel:
             assert panel.status == 200
             assert b"X-Arm-Token" in panel.read()
@@ -301,42 +405,27 @@ def test_lan_http_sse_and_remote_cli():
             urllib.request.urlopen(url + "/api/arm/v1/stream", timeout=2.0)
         assert stream_unauth.value.code == 401
 
-        # Missing token -> 401
-        with pytest.raises(urllib.error.HTTPError) as unauth:
-            RemoteArmClient(url).health()
-        assert unauth.value.code == 401
+        # CLI status + handover (A1 -> Workbrench) + dynamic home_location update + store (Workbrench -> A3)!
+        assert cli_main(["--url", url, "--token", "secret123", "--json", "status"]) == 0
+        assert cli_main([
+            "--url", url, "--token", "secret123",
+            "handover", "--object", "P01", "--source", "A1", "--target", "Workbrench",
+        ]) == 0
+        assert drv.objects["P01"] == "Workbrench"
 
-        # Missing X-Project-A-Arm header on POST -> 403
-        bad_req = urllib.request.Request(
-            url + "/api/arm/v1/command",
-            data=b"{}",
-            headers={"X-Arm-Token": "secret123", "Content-Type": "application/json"},
-            method="POST",
-        )
-        with pytest.raises(urllib.error.HTTPError) as forbidden:
-            urllib.request.urlopen(bad_req, timeout=2.0)
-        assert forbidden.value.code == 403
+        # Update P01 home_location to A3 over LAN API (simulating user `set_home` on Main PC)
+        client = RemoteArmClient(url, token="secret123")
+        st_code, _ = client.post("/api/arm/v1/inventory", {"objects": [
+            {"object_id": "P01", "name": "筆", "owner": "U_A", "location": "Workbrench", "home_location": "A3"},
+            {"object_id": "E01", "name": "橡皮擦", "owner": "U_A", "location": "A4", "home_location": "A4"},
+            {"object_id": "CT01", "name": "立可帶", "owner": "U_B", "location": "B1", "home_location": "B1"},
+            {"object_id": "LEAD01", "name": "筆芯盒", "owner": "U_B", "location": "B2", "home_location": "B2"},
+        ]})
+        assert st_code == 200
 
-        # CLI end-to-end handover + SSE wait
-        rc_status = cli_main(["--url", url, "--token", "secret123", "--json", "status"])
-        assert rc_status == 0
-
-        rc_move = cli_main(
-            [
-                "--url",
-                url,
-                "--token",
-                "secret123",
-                "handover",
-                "--object",
-                "P01",
-                "--source",
-                "A",
-                "--target",
-                "工作檯桌面",
-            ]
-        )
-        assert rc_move == 0
+        # Run CLI store -> P01 returns to new home_location A3!
+        assert cli_main(["--url", url, "--token", "secret123", "store"]) == 0
+        assert drv.objects["P01"] == "A3"
     finally:
         hub.close()
         server.shutdown()

@@ -105,44 +105,45 @@ def main():
 
             status = lookup()
             assert {u["user_id"]: u["storage_zone"] for u in status["users"]} == {
-                "U_A": "A", "U_B": "B", "U_C": "C"}
+                "U_A": "A", "U_B": "B"}
             assert set(LOCATIONS) == {slot["location"] for slot in status["locations"]}
             assert {obj["object_id"] for obj in lookup("A 區")["objects"]} == {"P01", "E01"}
-            assert {obj["object_id"] for obj in lookup("C 區")["objects"]} == {"CAL01"}
+            assert {obj["object_id"] for obj in lookup("B 區")["objects"]} == {"LEAD01", "CT01"}
             api(18968,"/api/world",dict(source="demo"))
             api(18968,"/api/config",dict(vision_sec=.1,motion_sec=.15,gripper_sec=.1))
-            job = send("handover",object_id="P01",source_location="A",target_location="工作檯桌面")
+            job = send("handover",object_id="P01",source_location="A1",target_location="Workbrench")
             result = until(lambda: terminal(job["request_id"]))
             assert result["outcome"]=="SUCCEEDED", result
-            settled("工作檯桌面")
+            settled("Workbrench")
             kinds=[e["event"] for e in events if e["request_id"]==job["request_id"]]
             assert all(k in kinds for k in ("object_found","pick_completed","place_completed"))
             command.publish(String(data=json.dumps(job)))
             until(lambda: any(e.get("replayed") for e in events))
+            api(18968,"/api/config",dict(motion_sec=.15, vision_sec=.1, gripper_sec=.1))
+            store_job = send("store")
+            assert until(lambda: terminal(store_job["request_id"]))["outcome"] == "SUCCEEDED"
+            settled("A1")
             api(18968,"/api/config",dict(motion_sec=1))
-            moving=send("handover",object_id="P01",source_location="工作檯桌面",target_location="A")
-            until(lambda: any(e["request_id"]==moving["request_id"] and e["phase"]=="LIFTING" for e in events))
-            stop=send("emergency_stop",control)
-            stopped=until(lambda: terminal(moving["request_id"]))
-            assert stopped["outcome"]=="STOPPED" and stopped["held_object"]=="P01"
-            if tracking:
-                until(lambda: db_position()=='GRIPPER')
-            until(lambda: states[-1]["state"]=="ESTOP")
+            moving=send("handover",object_id="P01",source_location="A1",target_location="Workbrench")
+            until(lambda: any(e["request_id"]==moving["request_id"] and e["phase"]=="MOVING_TO_TARGET" for e in events))
+            pause_req=send("stop",control)
+            until(lambda: any(e["request_id"]==pause_req["request_id"] and e["event"]=="control_completed" for e in events))
+            until(lambda: states[-1]["state"]=="PAUSED" and states[-1]["held_object"]=="P01")
             position=states[-1]["tcp_position_m"]
             start=time.monotonic()
             until(lambda: time.monotonic()-start>.4)
             assert states[-1]["tcp_position_m"]==position
-            reset=send("reset_stop",control)
-            until(lambda: any(e["request_id"]==reset["request_id"] and e["event"]=="control_completed" for e in events))
+            abort_req=send("abort",control)
+            until(lambda: any(e["request_id"]==abort_req["request_id"] and e["event"]=="control_completed" for e in events))
+            aborted=until(lambda: terminal(moving["request_id"]))
+            assert aborted["outcome"]=="ABORTED" and aborted["returned_to"]=="A1"
+            settled("A1")
             api(18968,"/api/config",dict(motion_sec=.1))
-            place=send("place",object_id="P01",target_location="A")
-            assert until(lambda: terminal(place["request_id"]))["outcome"]=="SUCCEEDED"
-            settled("A")
-            assert states[-1]["objects"]["E01"] == "A"
+            assert states[-1]["objects"]["E01"] == "A4"
             if tracking:
                 assert {obj["object_id"] for obj in lookup("A 區")["objects"]} == {"P01", "E01"}
             legacy_id=str(uuid.uuid4())
-            legacy_request = dict(utterance_id="legacy-demo",task_id=legacy_id,user_id="U_A",api="place_object",args=dict(object_id="P01",source_location="A",target_location="左交付區"))
+            legacy_request = dict(utterance_id="legacy-demo",task_id=legacy_id,user_id="U_A",api="place_object",args=dict(object_id="P01",source_location="A1",target_location="Place_L"))
             legacy.publish(String(data=json.dumps(legacy_request)))
             assert until(lambda: terminal(legacy_id))["outcome"]=="SUCCEEDED"
             legacy.publish(String(data=json.dumps(dict(legacy_request, user_id="U_B"))))
@@ -150,15 +151,15 @@ def main():
             legacy.publish(String(data=json.dumps(legacy_request)))
             until(lambda: any(e["request_id"]==legacy_id and e.get("replayed") and e.get("outcome")=="SUCCEEDED" for e in events))
             settled(DELIVERY_LOCATIONS[0])
-            for source, target in zip(DELIVERY_LOCATIONS, DELIVERY_LOCATIONS[1:]):
-                delivery = send("handover", object_id="P01", source_location=source, target_location=target)
-                assert until(lambda: terminal(delivery["request_id"]))["outcome"] == "SUCCEEDED"
-                settled(target)
-                if tracking:
-                    assert any(obj["object_id"] == "P01" for obj in lookup(target)["objects"])
+            delivery_r = send("handover", object_id="E01", source_location="A4", target_location=DELIVERY_LOCATIONS[1])
+            assert until(lambda: terminal(delivery_r["request_id"]))["outcome"] == "SUCCEEDED"
+            until(lambda: states[-1]["state"] == "IDLE" and states[-1]["objects"]["E01"] == DELIVERY_LOCATIONS[1])
+            if tracking:
+                assert any(obj["object_id"] == "P01" for obj in lookup(DELIVERY_LOCATIONS[0])["objects"])
+                assert any(obj["object_id"] == "E01" for obj in lookup(DELIVERY_LOCATIONS[1])["objects"])
             if tracking:
                 assert any(obj["object_id"] == "P01" for obj in lookup("交付區")["objects"])
-                print("PASS: all three delivery zones update SQLite and appear in Inventory queries", flush=True)
+                print("PASS: both delivery zones update SQLite and appear in Inventory queries", flush=True)
             else:
                 assert dump()==before, "Simulator modified database"
             api(18965,"/api/control",dict(node="arm_sim",action="stop"))

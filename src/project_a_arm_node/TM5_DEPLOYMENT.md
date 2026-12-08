@@ -2,8 +2,8 @@
 
 這份部署包安裝在 **連接 TM5 的 Ubuntu 電腦**。使用 ROS 2 Humble、colcon、`rclpy` 與 `std_msgs`。主控端第一輪只需要 Windows 瀏覽器或 Python 3。
 
-- **DryRun** 能立即跑通兩台電腦之間的搬運請求與事件回報，手臂保持靜止。
-- **實機模式** 需要組員的 TM5 執行節點或 `ArmHardwareDriver` 實作，包含現場位置、夾爪、動作到位與放置確認。此包提供 v1 執行框架和區網閘道。
+- **DryRun** 能立即跑通兩台電腦之間的 `pick` / `place` / `handover` / `store` / `home`、`stop`（暫停）／`resume`／`abort`（放棄放回）、SQLite `home_location` 同步與事件回報，手臂保持靜止。
+- **實機模式** 需要組員的 TM5 執行節點或 `ArmHardwareDriver` 實作（**完整對接步驟、Python 骨架與 JSON 範例請直接看 [組員實機對接交接文件](TEAMMATE_HANDOFF.md)**）。此包提供 v1 執行框架、SQLite 庫存同步與區網閘道。
 
 ## 1. 複製並建置
 
@@ -38,7 +38,7 @@ ros2 run project_a_arm_node robot_node --ros-args \
   -p lan_port:=8769 -p auth_token:="$ARM_TOKEN"
 ```
 
-主控 Windows 瀏覽器開啟 `http://192.168.1.50:8769/`，輸入 Token 並按「連線／套用 Token」。確認畫面顯示 `robot_node:dry_run`、`ONLINE`、`IDLE`。保留預設的 `P01`、來源 `A`、目標 `工作檯桌面`，按 **HANDOVER**。右側應依序出現 `accepted`、`pick_completed`、`place_completed`、`task_completed`，最後回到 `IDLE`。終態應為 `outcome: "SUCCEEDED"`、`simulated: true`、`physical_completion: false`。
+主控 Windows 瀏覽器開啟 `http://192.168.1.50:8769/`，輸入 Token 並按「連線／套用 Token」。確認畫面顯示 `robot_node:dry_run`、`ONLINE`、`IDLE`。保留預設的 `P01`、來源 `A1`、目標 `Workbrench`，按 **HANDOVER**。右側應依序出現 `accepted`、`pick_completed`、`place_completed`、`task_completed`，最後回到 `IDLE`。終態應為 `outcome: "SUCCEEDED"`、`simulated: true`、`physical_completion: false`。
 
 若使用 Windows CLI，將下方 `PYTHONPATH` 改成主控端的套件資料夾，並填入實際 IP、Token。
 
@@ -47,7 +47,7 @@ $env:PYTHONPATH = 'D:\Robotics\project_a_ws\src\project_a_arm_node'
 $env:PROJECT_A_ARM_URL = 'http://192.168.1.50:8769'
 $env:PROJECT_A_ARM_TOKEN = '<與 TM5 電腦相同的 Token>'
 python -m project_a_arm_node.remote_cli health
-python -m project_a_arm_node.remote_cli handover --object P01 --source A --target 工作檯桌面
+python -m project_a_arm_node.remote_cli handover --object P01 --source A1 --target Workbrench
 ```
 
 CLI 和網頁各自都可完成測試。若先在網頁搬過同一物品，第二次測試請將來源改為它目前所在的位置。結束用 Ctrl+C 停止 DryRun。
@@ -98,7 +98,7 @@ ros2 run project_a_arm_node lan_client --ros-args \
   -p remote_url:=http://192.168.1.50:8769 -p auth_token:="$ARM_TOKEN"
 ```
 
-另一終端載入相同環境並執行 `ros2 topic echo /project_a/arm/v1/event`。主控 ROS domain 內只保留一個 v1 手臂提供者。Jarvis 主控台目前使用模擬手臂與模擬回執，實機回執接入是後續整合。
+另一終端載入相同環境並執行 `ros2 topic echo /project_a/arm/v1/event`。主控 ROS domain 內只保留一個 v1 手臂提供者。`lan_client` 會自動將主機 `/project_a/workbench/state`（含使用者動態修改的 `home_location`）推播至 TM5 端 `/api/arm/v1/inventory`，並將實機與 DryRun 回執寫回主機 SQLite。
 
 ## 排錯與驗收順序
 

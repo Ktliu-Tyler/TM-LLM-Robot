@@ -1,4 +1,4 @@
-"""Main-PC ROS 2 bridge client mirroring remote LAN Arm API v1 onto local ROS 2 topics."""
+"""Main-PC ROS 2 bridge client mirroring remote LAN Arm API v1 & SQLite inventory."""
 import json
 import threading
 import time
@@ -10,15 +10,21 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
-from project_a_arm_node.protocol import LAN_TOKEN_HEADER, PREFIX
+from project_a_arm_node.protocol import IMMEDIATE_STOP_CONTROLS, LAN_TOKEN_HEADER, PREFIX
 from project_a_arm_node.remote_cli import RemoteArmClient
+from project_a_arm_node.workbench_link import (
+    OBJECT_FIELDS,
+    PATH as INVENTORY_PATH,
+    TOPIC as WORKBENCH_STATE_TOPIC,
+)
 
 
 class ArmLanClientNode(Node):
-    """Bridges local WSL2 `/project_a/arm/v1/*` topics <-> remote Robot PC LAN HTTP+SSE API.
+    """Bridges local WSL2 `/project_a/arm/v1/*` & SQLite inventory <-> remote Robot PC LAN API.
 
     Drop-in replacement for `workbench_arm_sim` on the Main Control PC so `workbench_chat`
-    and `workbench_state` can drive the remote robot across WSL2 NAT / Wi-Fi LAN seamlessly.
+    and `workbench_state` drive the remote robot across WSL2 NAT / Wi-Fi LAN seamlessly while
+    keeping `home_location` and object states synchronized in real time.
     """
 
     def __init__(self):
@@ -30,6 +36,9 @@ class ArmLanClientNode(Node):
         self.poll_interval_sec = float(
             self.declare_parameter("poll_interval_sec", 0.5).value
         )
+        self.sync_inventory = bool(
+            self.declare_parameter("sync_inventory", True).value
+        )
 
         self.http = RemoteArmClient(self.remote_url, token=self.auth_token, timeout=5.0)
         self._lock = threading.Lock()
@@ -38,6 +47,11 @@ class ArmLanClientNode(Node):
         self._tx_cond = threading.Condition()
         self._cursor_initialized = False
         self._cursor_id = 0
+        self._remote_boot_id = None
+        self._remote_skew_sec = 0.0
+        self._latest_inventory = None
+        self._pending_inventory_push = False
+        self._remote_world_synced = False
 
         self.events_pub = self.create_publisher(String, PREFIX + "/event", 100)
         self.state_pub = self.create_publisher(
@@ -51,6 +65,13 @@ class ArmLanClientNode(Node):
         self.create_subscription(
             String, PREFIX + "/control", lambda msg: self._enqueue(msg, True), 10
         )
+        if self.sync_inventory:
+            self.create_subscription(
+                String,
+                WORKBENCH_STATE_TOPIC,
+                self._on_workbench_state,
+                QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),
+            )
 
         self._sync_initial()
         self._tx_thread = threading.Thread(target=self._tx_loop, daemon=True)
@@ -65,6 +86,50 @@ class ArmLanClientNode(Node):
         with self._tx_cond:
             self._tx_cond.notify_all()
 
+    def _on_workbench_state(self, msg):
+        try:
+            data = json.loads(msg.data)
+            raw_objs = data.get("objects")
+            if not isinstance(raw_objs, list) or not raw_objs:
+                return
+            cleaned = [
+                {k: row.get(k) for k in OBJECT_FIELDS}
+                for row in raw_objs
+                if isinstance(row, dict) and row.get("object_id")
+            ]
+            if not cleaned:
+                return
+            with self._tx_cond:
+                self._latest_inventory = cleaned
+                self._pending_inventory_push = True
+                self._tx_cond.notify()
+        except Exception as err:
+            self.get_logger().warning(f"Ignored invalid local workbench state: {err}")
+
+    def _push_inventory_if_needed(self):
+        with self._tx_cond:
+            if not self._pending_inventory_push or not self._latest_inventory:
+                return
+            rows = list(self._latest_inventory)
+            sync_world = not self._remote_world_synced
+            self._pending_inventory_push = False
+        try:
+            status, _ = self.http.post(
+                INVENTORY_PATH,
+                {"objects": rows, "sync_world": sync_world},
+            )
+            if status == 200:
+                with self._tx_cond:
+                    self._remote_world_synced = True
+        except urllib.error.HTTPError as err:
+            # Remote gateway without inventory endpoint returns 404; otherwise retry next cycle
+            if err.code != 404:
+                with self._tx_cond:
+                    self._pending_inventory_push = True
+        except Exception:
+            with self._tx_cond:
+                self._pending_inventory_push = True
+
     def _emit_stream_wrapper(self, wrapper):
         sid = int(wrapper.get("stream_id", 0))
         ev = wrapper.get("event")
@@ -77,8 +142,17 @@ class ArmLanClientNode(Node):
         self.events_pub.publish(String(data=json.dumps(ev, ensure_ascii=False)))
 
     def _emit_state(self, state_dict):
-        if isinstance(state_dict, dict):
-            self.state_pub.publish(String(data=json.dumps(state_dict, ensure_ascii=False)))
+        if not isinstance(state_dict, dict):
+            return
+        boot = state_dict.get("boot_id")
+        if boot and boot != self._remote_boot_id:
+            self._remote_boot_id = boot
+            with self._tx_cond:
+                self._remote_world_synced = False
+                if self._latest_inventory is not None:
+                    self._pending_inventory_push = True
+                    self._tx_cond.notify()
+        self.state_pub.publish(String(data=json.dumps(state_dict, ensure_ascii=False)))
 
     def _sync_initial(self):
         try:
@@ -86,13 +160,13 @@ class ArmLanClientNode(Node):
             with self._lock:
                 self._cursor_id = int(st.get("latest_stream_id", 0))
                 self._cursor_initialized = True
+                self._remote_skew_sec = float(st.get("server_time", time.time())) - time.time()
             if st.get("executor_online") and st.get("state_snapshot"):
                 self._emit_state(st["state_snapshot"])
-            skew = float(st.get("server_time", time.time())) - time.time()
-            if abs(skew) > 5.0:
+            if abs(self._remote_skew_sec) > 5.0:
                 self.get_logger().warning(
-                    f"Clock skew between Main PC and Robot PC is {skew:+.2f}s! "
-                    "Sync NTP/chrony to avoid STALE_REQUEST."
+                    f"Clock skew between Main PC and Robot PC is {self._remote_skew_sec:+.2f}s! "
+                    "Bridge will compensate sent_at automatically, or sync NTP/chrony."
                 )
         except Exception as err:
             self.get_logger().warning(f"Initial sync to {self.remote_url} pending: {err}")
@@ -103,13 +177,14 @@ class ArmLanClientNode(Node):
             cur = self._cursor_id
         st = self.http.state(after_stream_id=cur if init else 0)
         latest_sid = int(st.get("latest_stream_id", 0))
+        with self._lock:
+            self._remote_skew_sec = float(st.get("server_time", time.time())) - time.time()
         if not init:
             with self._lock:
                 self._cursor_id = latest_sid
                 self._cursor_initialized = True
         else:
             if latest_sid < cur:
-                # Remote gateway restarted; reset stream cursor to catch new boot events
                 with self._lock:
                     self._cursor_id = 0
                 st = self.http.state(after_stream_id=0)
@@ -123,6 +198,7 @@ class ArmLanClientNode(Node):
         while not self._stop.is_set():
             try:
                 self._catch_up()
+                self._push_inventory_if_needed()
             except Exception:
                 pass
             self._stop.wait(self.poll_interval_sec)
@@ -168,13 +244,21 @@ class ArmLanClientNode(Node):
 
     def _tx_loop(self):
         while not self._stop.is_set():
+            item = None
+            need_inv = False
             with self._tx_cond:
-                while not self._tx_queue and not self._stop.is_set():
+                while not self._tx_queue and not self._pending_inventory_push and not self._stop.is_set():
                     self._tx_cond.wait(timeout=0.5)
                 if self._stop.is_set():
                     return
-                raw_data, control = self._tx_queue.pop(0)
-            self._forward_raw(raw_data, control)
+                if self._pending_inventory_push:
+                    need_inv = True
+                if self._tx_queue:
+                    item = self._tx_queue.pop(0)
+            if need_inv:
+                self._push_inventory_if_needed()
+            if item is not None:
+                self._forward_raw(*item)
 
     def _forward_raw(self, raw_data, control):
         try:
@@ -182,6 +266,16 @@ class ArmLanClientNode(Node):
         except (ValueError, TypeError) as err:
             self.get_logger().error(f"Invalid local JSON on {PREFIX}: {err}")
             return
+
+        with self._lock:
+            skew = self._remote_skew_sec
+        if (
+            isinstance(payload, dict)
+            and payload.get("command") not in IMMEDIATE_STOP_CONTROLS
+            and abs(skew) > 4.0
+            and isinstance(payload.get("sent_at"), (int, float))
+        ):
+            payload = dict(payload, sent_at=float(payload["sent_at"]) + skew)
 
         path = "/api/arm/v1/control" if control else "/api/arm/v1/command"
         try:
@@ -200,7 +294,9 @@ class ArmLanClientNode(Node):
 def main():
     rclpy.init()
     node = ArmLanClientNode()
-    node.get_logger().info(f"Arm LAN Client bridging local {PREFIX}/* <-> {node.remote_url}")
+    node.get_logger().info(
+        f"Arm LAN Bridge Client active -> {node.remote_url} (mirroring {PREFIX}/* + SQLite inventory)"
+    )
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

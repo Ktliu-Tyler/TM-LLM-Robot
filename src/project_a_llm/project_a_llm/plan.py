@@ -7,25 +7,34 @@ import sys
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from project_a_llm.workbench_layout import DEMO_OBJECTS, MODEL_WORKBENCH_CONTEXT
+
 
 def plan(text, user_id, target_zone, model):
-    """Return a proposed lookup or a request for clarification."""
+    """Propose a lookup from the utterance; the voice source does not select an item."""
     if not text.strip() or not user_id.strip():
         raise ValueError("text and user_id must be nonempty")
     if user_id == "UNKNOWN":
         return {"clarification": "請先確認使用者身分。"}
+    example = DEMO_OBJECTS[0][1]
     payload = {
         "model": model, "stream": False, "think": False,
-        "options": {"temperature": 0},
+        "options": {"temperature": 0, "num_predict": 128},
         "format": {
             "type": "object",
+            "additionalProperties": False,
             "properties": {"name": {"type": "string"}},
             "required": ["name"],
         },
         "messages": [
-            {"role": "system", "content": "你是工作台物品查詢規劃器。從句子擷取要查找或拿取的物品名稱，去掉所有格，例如「把我的筆拿給我」回傳 {\u0022name\u0022:\u0022筆\u0022}。若沒有明確物品或與查找、拿取無關，name 填空字串。"},
-            {"role": "user", "content": json.dumps(
-                {"text": text, "target_zone": target_zone}, ensure_ascii=False)},
+            {"role": "system", "content": (
+                "擷取使用者想查詢或拿取的單件物品名稱或 ID。位置查詢也要擷取物品。"
+                '只輸出 JSON，沒有明確物品時輸出 {"name":""}。'
+                + MODEL_WORKBENCH_CONTEXT
+            )},
+            {"role": "user", "content": f"請幫我查{example}在哪裡"},
+            {"role": "assistant", "content": json.dumps({"name": example}, ensure_ascii=False)},
+            {"role": "user", "content": text},
         ],
     }
     request = Request("http://127.0.0.1:11434/api/chat",

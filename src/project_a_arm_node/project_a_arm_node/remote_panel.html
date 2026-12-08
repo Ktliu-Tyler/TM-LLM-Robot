@@ -13,7 +13,7 @@
   body { margin: 0; font-family: system-ui, -apple-system, "Microsoft JhengHei", sans-serif; background: var(--bg); color: var(--text); padding: 18px; }
   h1 { margin: 0 0 6px; font-size: 20px; }
   .sub { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; }
   .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
   .card h2 { margin: 0 0 10px; font-size: 15px; color: var(--accent); }
   .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 10px; font-size: 13px; }
@@ -27,21 +27,23 @@
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   button { cursor: pointer; border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font-size: 13px; font-weight: 600; background: #0ea5e9; color: #082f49; }
   button.sec { background: #334155; color: var(--text); }
+  button.warn { background: var(--warn); color: #1e1b04; border-color: #d97706; }
   button.danger { background: var(--err); color: #fff; border-color: #dc2626; }
   pre { margin: 8px 0 0; padding: 10px; background: #090e1a; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
   table { width: 100%; font-size: 13px; text-align: left; border-collapse: collapse; margin-top: 10px; }
   th, td { padding: 5px; border-bottom: 1px solid var(--border); }
-  .slot-layout { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
-  .slot-layout div { padding: 5px; border-radius: 4px; background: #0b1220; font-size: 12px; }
+  .slot-layout { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-top: 8px; }
+  .slot-layout div { padding: 6px; border-radius: 4px; background: #0b1220; font-size: 12px; }
+  .sep { border-top: 1px solid var(--border); margin: 12px 0; padding-top: 8px; }
 </style>
 </head>
 <body>
   <h1>Project A · 跨裝置機器手臂 API 測試面板 (Arm API v1)</h1>
-  <div class="sub">透過同區網 HTTP + SSE 直接向機器人端 ROS 2 節點發送 <code>pick</code> / <code>place</code> / <code>handover</code> / <code>home</code> 與急停控制</div>
+  <div class="sub">跨機 HTTP + SSE 控制契約：<code>pick</code> (A1–B4) / <code>place</code> (工作區·交付區) / <code>handover</code> / <code>store</code> (相機掃描工作區歸位) / <code>home</code> 與 <code>stop</code> (暫停) · <code>resume</code> · <code>abort</code> (放棄放回)</div>
 
   <div class="grid">
     <div class="card">
-      <h2>1. 連線與機器人 ROS 2 狀態</h2>
+      <h2>1. 連線狀態與暫停／急停控制</h2>
       <div class="kv">
         <div>區網端點模式</div><div id="mode">-</div>
         <div>ROS 執行節點</div><div id="online">-</div>
@@ -57,36 +59,39 @@
       </label>
       <div class="row">
         <button id="connectButton" class="sec" onclick="reconnect()">連線／套用 Token</button>
-        <button class="danger" onclick="sendControl('emergency_stop')">軟體停止 ESTOP</button>
-        <button class="sec" onclick="cancelActive()">取消目前任務</button>
-        <button class="sec" onclick="sendControl('reset_stop')">解除急停</button>
-        <button class="sec" onclick="sendControl('reset_fault')">解除故障</button>
+        <button class="warn" onclick="sendControl('stop')">STOP 緊急暫停</button>
+        <button onclick="sendControl('resume')">RESUME 繼續執行</button>
+        <button class="danger" onclick="sendControl('abort')">ABORT 放棄並放回</button>
+      </div>
+      <div class="row">
+        <button class="sec" onclick="sendControl('reset_fault')">解除故障 (FAULT)</button>
+        <button class="sec" onclick="sendControl('emergency_stop')">硬體鎖定 ESTOP</button>
+        <button class="sec" onclick="sendControl('reset_stop')">解除 ESTOP 鎖定</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>2. 發送搬運指令 (pick / place / handover / home)</h2>
-      <label>物品 ID (object_id)
-        <input id="objId" value="P01" placeholder="例如 P01, E01, R01, CAL01">
+      <h2>2. 發送動作指令 (pick / place / handover / store / home)</h2>
+      <label>物品 ID (object_id，用於 pick / place / handover)
+        <input id="objId" value="P01" placeholder="例如 P01, E01, CT01, LEAD01">
       </label>
-      <label>來源位置 (source_location)
+      <label>取物來源 (source_location · 限定收納格 A1–A4 / B1–B4)
         <select id="srcLoc">
-          <option value="A">A</option>
-          <option value="B">B</option>
-          <option value="工作檯桌面">工作檯桌面</option>
-          <option value="左交付區">左交付區</option>
-          <option value="前交付區">前交付區</option>
-          <option value="右交付區">右交付區</option>
+          <option value="A1">A1</option>
+          <option value="A2">A2</option>
+          <option value="A3">A3</option>
+          <option value="A4">A4</option>
+          <option value="B1">B1</option>
+          <option value="B2">B2</option>
+          <option value="B3">B3</option>
+          <option value="B4">B4</option>
         </select>
       </label>
-      <label>目標位置 (target_location)
+      <label>放置目標 (target_location · 限定工作區與交付區)
         <select id="dstLoc">
-          <option value="工作檯桌面">工作檯桌面</option>
-          <option value="左交付區">左交付區</option>
-          <option value="前交付區">前交付區</option>
-          <option value="右交付區">右交付區</option>
-          <option value="A">A</option>
-          <option value="B">B</option>
+          <option value="Workbrench">Workbrench · 工作區（回收區）</option>
+          <option value="Place_L">Place_L · 左交付區</option>
+          <option value="Place_R">Place_R · 右交付區</option>
         </select>
       </label>
       <label>逾時秒數 (timeout_sec) / 使用者 (user_id)
@@ -96,31 +101,57 @@
         </div>
       </label>
       <div class="row">
-        <button onclick="sendCmd('handover')">HANDOVER 完整搬移</button>
-        <button class="sec" onclick="sendCmd('pick')">PICK 取物</button>
+        <button onclick="sendCmd('handover')">HANDOVER 取放搬移</button>
+        <button class="sec" onclick="sendCmd('pick')">PICK 相機確認取物</button>
         <button class="sec" onclick="sendCmd('place')">PLACE 放物</button>
-        <button class="sec" onclick="sendCmd('home')">HOME 待命</button>
-        <button id="retrieveButton" hidden class="sec" onclick="sendCmd('retrieve')">歸還到原位</button>
+        <button class="sec" onclick="sendCmd('home')">HOME 回待命點</button>
+      </div>
+      <div class="sep">
+        <label>STORE 工作區回收指定 ID（留空＝相機掃描全部回收；可填多件如 P01,CT01）
+          <input id="storeIds" value="" placeholder="留空表示工作區全部放回各自預設儲位">
+        </label>
+        <div class="row">
+          <button onclick="sendCmd('store')">STORE 工作區歸位</button>
+        </div>
       </div>
       <pre id="lastSent">尚未發送指令</pre>
     </div>
 
-    <div class="card" id="inventoryPanel" hidden>
-      <h2>資料庫位置與原始儲位</h2>
-      <div class="row">
-        <button onclick="publishInventory()">發布本機 SQLite 快照</button>
-        <button class="sec" onclick="refreshInventory()">重新讀取</button>
+    <div class="card" id="inventoryPanel">
+      <h2>3. SQLite 庫存同步與預設儲位 (home_location)</h2>
+      <div class="row" style="margin-top:0">
+        <button id="publishInvBtn" hidden onclick="publishInventory()">發布本機 SQLite 快照</button>
+        <button class="sec" onclick="refreshInventory()">重新讀取庫存</button>
       </div>
-      <p id="inventoryStatus" aria-live="polite"></p>
+      <p id="inventoryStatus" style="font-size:12px;color:var(--muted)" aria-live="polite">讀取中...</p>
       <div class="slot-layout" id="slotLayout" aria-label="八格工作台庫存"></div>
       <table>
-        <thead><tr><th>物品</th><th>本機現址</th><th>TM5 現址</th><th>原始儲位</th></tr></thead>
+        <thead><tr><th>物品</th><th>目前位置</th><th>預設歸位格 (home)</th><th>物主</th></tr></thead>
         <tbody id="inventoryRows"></tbody>
       </table>
+
+      <div id="dryRunBox" class="sep" hidden>
+        <h2 style="margin-top:4px">DryRun 相機／故障情境模擬</h2>
+        <label>下一筆指令模擬情境
+          <select id="faultSel">
+            <option value="none">正常（相機找到物品）</option>
+            <option value="object_not_found">OBJECT_NOT_FOUND（格位無此物 → DB 改 UNKNOWN）</option>
+            <option value="wrong_object_in_slot">WRONG_OBJECT_IN_SLOT（格位放錯物品）</option>
+            <option value="unknown_worktop_object">STORE 桌面出現未登記異物</option>
+            <option value="camera_timeout">CAMERA_TIMEOUT（相機逾時）</option>
+            <option value="grasp_failed">GRASP_FAILED（夾取失敗）</option>
+            <option value="place_verification_failed">PLACE_VERIFICATION_FAILED（放置未確認）</option>
+          </select>
+        </label>
+        <div class="row">
+          <button class="sec" onclick="applyDryRunFault()">套用下一筆情境</button>
+          <button class="sec" onclick="resetDryRunWorld()">重設 DryRun 預設物品</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
-      <h2>3. 即時事件串流 (/project_a/arm/v1/event)</h2>
+      <h2>4. 即時事件串流 (/project_a/arm/v1/event)</h2>
       <div class="row" style="margin-top:0;margin-bottom:8px">
         <button class="sec" onclick="clearEvents()">清空畫面紀錄</button>
         <button class="sec" onclick="refreshState()">手動重新整理狀態</button>
@@ -130,6 +161,7 @@
   </div>
 
 <script>
+const SLOTS = ['A1','A2','A3','A4','B1','B2','B3','B4'];
 let activeRequestId = null;
 let serverSkewSec = 0;
 let eventLines = [];
@@ -137,7 +169,6 @@ let streamController;
 let streamCursor = 0;
 let streamConnected = false;
 let localInventory = null;
-let remoteInventory = new Map();
 
 function uuid() {
   return (crypto.randomUUID ? crypto.randomUUID() : 'req-' + Date.now() + '-' + Math.random().toString(16).slice(2, 10));
@@ -154,8 +185,37 @@ function headers(post = false) {
   return h;
 }
 
+function renderInventoryTable(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  document.getElementById('slotLayout').replaceChildren(...SLOTS.map(slot => {
+    const cell = document.createElement('div');
+    const obj = rows.find(r => r.location === slot);
+    cell.textContent = `${slot} · ${obj ? obj.object_id : '空'}`;
+    return cell;
+  }));
+  const trs = rows.map(row => {
+    const tr = document.createElement('tr');
+    const c0 = tr.insertCell();
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'sec';
+    btn.style.padding = '4px 8px';
+    btn.textContent = `${row.object_id} ${row.name || ''}`.trim();
+    btn.onclick = () => selectObject(row);
+    c0.append(btn);
+    tr.insertCell().textContent = row.location ?? '—';
+    tr.insertCell().textContent = row.home_location ?? '—';
+    tr.insertCell().textContent = row.owner || '—';
+    return tr;
+  });
+  document.getElementById('inventoryRows').replaceChildren(...trs);
+}
+
 function renderState(snap, meta = {}) {
-  if (meta.mode) document.getElementById('mode').textContent = meta.mode;
+  if (meta.mode) {
+    document.getElementById('mode').textContent = meta.mode;
+    document.getElementById('dryRunBox').hidden = !String(meta.mode).includes('dry_run');
+  }
   if (typeof meta.server_time === 'number') {
     serverSkewSec = meta.server_time - Date.now() / 1000;
     const skewAbs = Math.abs(serverSkewSec);
@@ -171,7 +231,7 @@ function renderState(snap, meta = {}) {
   if (!snap) return;
   activeRequestId = snap.active_request_id || null;
   const st = snap.state || '-';
-  const cls = st === 'IDLE' ? 'b-ok' : (st === 'BUSY' ? 'b-warn' : 'b-err');
+  const cls = st === 'IDLE' ? 'b-ok' : ((st === 'BUSY' || st === 'PAUSED') ? 'b-warn' : 'b-err');
   const badge = document.createElement('span');
   badge.className = `badge ${cls}`;
   badge.textContent = st;
@@ -180,6 +240,10 @@ function renderState(snap, meta = {}) {
   document.getElementById('activeReq').textContent = activeRequestId || '無';
   document.getElementById('bootSeq').textContent = `${(snap.boot_id || '-').slice(0, 8)} / seq=${snap.seq ?? '-'}`;
   document.getElementById('errText').textContent = snap.error ? `${snap.error.code}: ${snap.error.message}` : '無';
+  if (Array.isArray(snap.inventory) && !localInventory) {
+    renderInventoryTable(snap.inventory);
+    document.getElementById('inventoryStatus').textContent = `手臂端已同步 ${snap.inventory.length} 件物品設定`;
+  }
 }
 
 function logEvent(item) {
@@ -225,7 +289,7 @@ async function sendCmd(cmd) {
     request_id: uuid(),
     command: cmd,
     sent_at: Date.now() / 1000 + serverSkewSec,
-    timeout_sec: Number(document.getElementById('timeoutSec').value || 60),
+    timeout_sec: Number(document.getElementById('timeoutSec').value || (cmd === 'store' ? 90 : 60)),
   };
   const uid = document.getElementById('userId').value.trim();
   if (uid) payload.user_id = uid;
@@ -233,10 +297,13 @@ async function sendCmd(cmd) {
   const src = document.getElementById('srcLoc').value;
   const dst = document.getElementById('dstLoc').value;
   if (cmd === 'pick' || cmd === 'handover') { payload.object_id = obj; payload.source_location = src; }
-  if (cmd === 'retrieve') payload.object_id = obj;
-  if (cmd === 'place') { payload.object_id = obj; payload.target_location = dst; }
-  if (cmd === 'handover') { payload.target_location = dst; }
-
+  if (cmd === 'place' || cmd === 'handover') { payload.object_id = obj; payload.target_location = dst; }
+  if (cmd === 'store') {
+    const rawIds = document.getElementById('storeIds').value.trim();
+    if (rawIds) {
+      payload.object_ids = rawIds.split(/[\s,，]+/).map(s => s.trim()).filter(Boolean);
+    }
+  }
   await postRequest('command', payload);
 }
 
@@ -249,6 +316,16 @@ async function sendControl(cmd, extra = {}) {
     ...extra,
   };
   await postRequest('control', payload);
+}
+
+async function applyDryRunFault() {
+  const fault = document.getElementById('faultSel').value;
+  await postRequest('config', { fault, strict_world: true });
+}
+
+async function resetDryRunWorld() {
+  await postRequest('world', {});
+  await refreshInventory();
 }
 
 async function postRequest(path, payload) {
@@ -265,77 +342,48 @@ async function postRequest(path, payload) {
   }
 }
 
-function cancelActive() {
-  if (!activeRequestId) { alert('目前沒有執行中的任務'); return; }
-  sendControl('cancel', { target_request_id: activeRequestId });
-}
-
 function recordEvent(item) {
   if (item.stream_id <= streamCursor) return;
   streamCursor = item.stream_id;
   logEvent(item);
-  if (localInventory && item.event?.terminal) refreshInventory().catch(() => {});
+  if (item.event?.terminal) refreshInventory().catch(() => {});
 }
 
 async function refreshInventory() {
-  const res = await fetch('/api/arm/v1/local_inventory');
-  if (res.status === 404) return;
-  const preview = await res.json();
-  document.getElementById('inventoryPanel').hidden = false;
-  document.getElementById('tokenLabel').hidden = true;
-  document.getElementById('connectButton').textContent = '重新連線';
   const status = document.getElementById('inventoryStatus');
-  if (!res.ok) {
-    status.textContent = preview.error;
-    return;
-  }
-  localInventory = preview.objects;
-  for (const id of ['srcLoc', 'dstLoc']) {
-    const select = document.getElementById(id);
-    if (!select.querySelector('[value="A"]')) continue;
-    const group = document.createElement('optgroup');
-    group.label = '收納格位';
-    for (const slot of preview.storage_slots) group.append(new Option(slot, slot));
-    select.querySelector('[value="A"]').replaceWith(group);
-    select.querySelector('[value="B"]').remove();
-  }
-  const remote = await fetch('/api/arm/v1/inventory');
-  const received = remote.ok ? (await remote.json()).objects : [];
-  remoteInventory = new Map(received.map(row => [row.object_id, row]));
-  const visibleInventory = received.length ? received : localInventory;
-  document.getElementById('slotLayout').replaceChildren(...preview.storage_slots.map(slot => {
-    const cell = document.createElement('div');
-    const obj = visibleInventory.find(row => row.location === slot);
-    cell.textContent = `${slot} · ${obj?.object_id || '空'}`;
-    return cell;
-  }));
-  document.getElementById('retrieveButton').hidden = !remote.ok;
-  status.textContent = remote.ok ? `TM5 已收到 ${received.length} 件物品` : `無法讀取 TM5 庫存 · HTTP ${remote.status}`;
-  const rows = localInventory.map(row => {
-    const robotRow = remoteInventory.get(row.object_id);
-    const tr = document.createElement('tr');
-    const cell = tr.insertCell();
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'sec';
-    button.textContent = `${row.object_id} ${row.name}`;
-    button.onclick = () => selectObject(robotRow || row);
-    cell.append(button);
-    for (const value of [row.location, robotRow?.location, robotRow ? robotRow.home_location : row.home_location]) {
-      tr.insertCell().textContent = value ?? '—';
+  try {
+    const localRes = await fetch('/api/arm/v1/local_inventory');
+    if (localRes.status !== 404) {
+      const preview = await localRes.json();
+      document.getElementById('publishInvBtn').hidden = false;
+      document.getElementById('tokenLabel').hidden = true;
+      document.getElementById('connectButton').textContent = '重新連線';
+      if (localRes.ok) localInventory = preview.objects;
     }
-    return tr;
-  });
-  document.getElementById('inventoryRows').replaceChildren(...rows);
+  } catch (_) {}
+
+  try {
+    const remote = await fetch('/api/arm/v1/inventory', { headers: headers() });
+    if (remote.ok) {
+      const data = await remote.json();
+      renderInventoryTable(data.objects || []);
+      status.textContent = `手臂端已同步 ${(data.objects || []).length} 件物品（支援動態更新 home_location）`;
+      return;
+    }
+    if (localInventory) {
+      renderInventoryTable(localInventory);
+      status.textContent = `本機 SQLite 共 ${localInventory.length} 件物品（按上方按鈕可發布至手臂端）`;
+    }
+  } catch (err) {
+    status.textContent = `讀取庫存失敗 · ${err.message}`;
+  }
 }
 
 function selectObject(row) {
   document.getElementById('objId').value = row.object_id;
-  document.getElementById('userId').value = row.owner;
+  if (row.owner) document.getElementById('userId').value = row.owner;
   const source = document.getElementById('srcLoc');
-  const target = document.getElementById('dstLoc');
-  if ([...source.options].some(option => option.value === row.location)) source.value = row.location;
-  if ([...target.options].some(option => option.value === row.home_location)) target.value = row.home_location;
+  if ([...source.options].some(o => o.value === row.location)) source.value = row.location;
 }
 
 async function publishInventory() {
@@ -401,13 +449,11 @@ async function reconnect() {
   streamController = new AbortController();
   const signal = streamController.signal;
   await refreshState();
+  await refreshInventory();
   if (!signal.aborted) connectStream(signal);
 }
 
 reconnect();
-refreshInventory().catch(error => {
-  document.getElementById('inventoryStatus').textContent = error.message;
-});
 setInterval(refreshState, 2500);
 </script>
 </body>

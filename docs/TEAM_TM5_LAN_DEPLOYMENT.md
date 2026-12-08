@@ -7,14 +7,16 @@
 | TM5 電腦 | 以 ROS 2 Humble 執行組員 Mock、`lan_gateway` 與庫存服務 | 看到主控送來的物品、指令和回執 |
 | 主控 Windows | 以 Python 3 啟動本機測試 UI 與測試 SQLite | 發布八格庫存，完成一筆搬運並核對原始儲位 |
 
+完整欄位、舊資料轉換與組員端待更新項目見 [工作台位置規格](WORKBENCH_LOCATION_SPEC.md)。
+
 ## 工作台格位
 
 | 區域 | 可用格位 | 測試初始物品與原始儲位 |
 | --- | --- | --- |
-| A 區 | `A1`、`A2`、`A3`、`A4` | 筆 `P01 → A1`，橡皮擦 `E01 → A2` |
-| B 區 | `B1`、`B2`、`B3`、`B4` | 尺 `R01 → B1`，計算機 `CAL01 → B2` |
+| A 區 | `A1`、`A2`、`A3`、`A4` | 筆 `P01 → A1`，橡皮擦 `E01 → A4` |
+| B 區 | `B1`、`B2`、`B3`、`B4` | 立可帶 `CT01 → B1`，筆芯盒 `LEAD01 → B2` |
 
-每格最多一件。其餘格位初始為空。工作檯桌面與左、前、右交付區仍可選。聯調指令的收納位置用確切格號，歸還用每件物品自己的原始格號。
+每格最多一件。其餘格位初始為空。桌面為 `Workbrench`，左右交付區為 `Place_L`、`Place_R`。聯調指令使用確切格號，歸還使用每件物品自己的原始格號。
 
 ```mermaid
 flowchart LR
@@ -123,10 +125,11 @@ ros2 service call /project_a/workbench/inventory workbench_interfaces/srv/Invent
 
 ## 5. 歸還與實機驗收
 
-- **歸還到原位** 發送組員的 `retrieve`，只指定物品 ID。組員節點會從 Inventory 查詢 `home_location`，以原請求 ID 轉成 `handover` 並回報。快照的物品現址要是 `工作檯桌面`，且該儲位和歸還區要有組員校正與設定。一般 `HOME` 是空爪回待命姿勢。
+- **歸還到原位** 發送組員的 `retrieve`，只指定物品 ID。組員節點會從 Inventory 查詢 `home_location`，以原請求 ID 轉成 `handover` 並回報。快照的物品現址要是 `Workbrench`，且該儲位和歸還區要有組員校正與設定。一般 `HOME` 是空爪回待命姿勢。
 - `team_mock` 可先驗收搬運和庫存網路。它未配置歸還視覺，點「歸還到原位」會回 `UNCONFIGURED_SOURCE`。測歸還時請用組員已配置的歸還預覽，再進實機。
 - 組員程式會拒絕已被占用的目的地。實機要在組員設定中為所用格位補齊相機 `sources` 與 `tm.destinations`，同步 `tm.initial_objects` 與現場擺放。例如 `A1` 要分別對應取物來源、放置點及正確物品的初始或原始格位。八格 UI 的排列表只表示格號和占用。
 - 由現場操作員依[組員實機文件](https://github.com/lee940750/project_a_control/blob/e79b6a2cc1332d6c73faa6ddc1b2cc627845caf5/ARM_TEST.md)啟動已驗證的 TM driver、視覺與實機執行端。先停止 Mock。閘道需加 `-p allow_motion_authorization:=true` 才可回應實機授權。它會核對目前機器人 boot ID、這筆 UI 派送的完整命令、`accepted` 回報，以及快照中的擁有者、現址和原位。啟用後仍由組員執行端判斷硬體就緒與實際動作。
+- 連實機前，組員需將舊程式中的歸還來源及現場校正設定改為[規格](WORKBENCH_LOCATION_SPEC.md)的 ID，兩端再一起重啟。既有 GitHub 對照版本的 `RETURN_SOURCE` 仍使用中文桌面名稱。
 - 隔離測試 domain。使用現場實體急停監護；UI 的 ESTOP 走網路與軟體。實機成功需看到 `physical_completion: true` 並現場確認。
 
 若 UI 顯示 TM5 無法連線，先在 Windows 執行 `Test-NetConnection 192.168.1.50 -Port 8769`。若可連卻 OFFLINE，在 TM5 電腦檢查 domain、`/project_a/arm/v1/state` 和組員程式終端。若回 `401`，核對兩端 Token 並重啟主控 UI。若回 `INVENTORY_REJECTED`，檢查所選使用者、來源、TM5 鏡像位置與實機開關。收到 `202 dispatched` 時用該請求 ID 等事件回執。

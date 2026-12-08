@@ -1,4 +1,5 @@
 """Wake admission, task end, progress and playback cancellation checks."""
+import json
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -16,12 +17,20 @@ def voice():
 
 
 @pytest.mark.parametrize("phase,accepted", [("waiting_wake", True), ("speaking_final", True),
-    ("progress_speech", False), ("notice", False), ("processing", False), ("recognizing", False)])
+    ("interruption_reply", False), ("progress_speech", False), ("notice", False),
+    ("processing", False), ("recognizing", False)])
 def test_wake_only_standby_or_final_playback(phase, accepted):
     v = voice()
-    v.status["phase"] = phase
+    v.status.update(phase=phase, interruptible=phase == "speaking_final")
     assert v.on_wake() is accepted
     assert v.wake_event.is_set() is accepted
+
+
+def test_noninterruptible_final_playback_rejects_wake():
+    v = voice()
+    v.status.update(phase="speaking_final", interruptible=False)
+    assert not v.on_wake()
+    assert not v.wake_event.is_set()
 
 
 def test_name_prefix_and_task_end():
@@ -78,3 +87,43 @@ def test_telemetry_does_not_overwrite_wake_phase():
 def test_invalid_wake_settings_rejected(threshold, name):
     with pytest.raises(ValueError):
         voice().start("s", False, threshold, name)
+
+
+def test_spoken_introduction_uses_wake_name_without_enabling_detection():
+    v = voice()
+    v.wake_name = "Computer"
+    commands, synthesized, played = [], [], []
+    v.command = lambda **data: commands.append(data)
+    v.synthesize_segment = lambda text, wav, interruptible=False: (
+        synthesized.append((text, interruptible)) or True)
+    v.run_process = lambda cmd, data=None, interruptible=False, timeout=None: (
+        played.append(interruptible) or True)
+
+    assert v.speak("我是 Computer，你的智慧工作台助理。", "speaking_final", interruptible=True)
+    assert synthesized == [("我是 Computer，你的智慧工作台助理。", False)]
+    assert played == [False]
+    assert all(not call["enabled"] for call in commands)
+    synthesized.clear()
+    played.clear()
+    assert v.speak("請叫 Computer。", "speaking_final", interruptible=True)
+    assert synthesized == [("請叫 助理。", True)]
+    assert played == [True]
+
+
+def test_pipelined_multi_clause_stops_on_interruption():
+    v = voice()
+    segments_played = []
+    v.command = lambda **data: None
+    v.synthesize_segment = lambda text, wav, interruptible=False: (wav.write_bytes(b"RIFF") or True)
+    def fake_play(cmd, data=None, interruptible=False, timeout=None):
+        segments_played.append(cmd[-1])
+        return False  # Simulate wake-word interruption during first clause
+    v.run_process = fake_play
+    import os
+    os.environ["PROJECT_A_TTS_SPLIT_CLAUSES"] = "1"
+    try:
+        long_reply = "好的員工A，已經把 A 區的筆和橡皮擦放到工作檯桌面了。還需要其他幫忙嗎？"
+        assert v.speak(long_reply, "speaking_final", interruptible=True) is False
+        assert len(segments_played) == 1
+    finally:
+        os.environ.pop("PROJECT_A_TTS_SPLIT_CLAUSES", None)

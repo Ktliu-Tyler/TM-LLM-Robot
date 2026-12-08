@@ -2,7 +2,7 @@
 
 搬運對接可直接從 [交付傳輸範例](#交付傳輸範例) 開始。完整欄位、控制命令和事件見 [手臂 API v1](ARM_API_V1.md)，SQLite 回執與故障恢復見 [3D 連動規格](ARM_CHAT_INTEGRATION.md)。
 
-更新於 2026-11-30。契約來源為目前本機原始碼。架構總覽見 [NODE_ARCHITECTURE.md](NODE_ARCHITECTURE.md)。本文涵蓋套件自訂 ROS Topic／Service、控制室、Jarvis 與模擬器 HTTP 介面、模型呼叫與內部音訊 IPC；ROS 自動生成的參數服務另列於末節。新手臂回報已在模擬器提供，詳見獨立文件；尚無實體回報整合、真實視覺定位或 ROS Action API。
+更新於 2026-12-01。契約來源為目前本機原始碼。架構總覽見 [NODE_ARCHITECTURE.md](NODE_ARCHITECTURE.md)。本文涵蓋套件自訂 ROS Topic／Service、控制室、Jarvis 與模擬器 HTTP 介面、模型呼叫與內部音訊 IPC；ROS 自動生成的參數服務另列於末節。新手臂回報已在模擬器提供，詳見獨立文件；尚無實體回報整合、真實視覺定位或 ROS Action API。
 
 ## 1. 通訊與識別共同規則
 
@@ -131,13 +131,12 @@ string error
 
 | 分區 | 位置字串 | 用途 |
 | --- | --- | --- |
-| A 區 · U_A 小安 | `A` | 可放多件。預設 筆 P01、橡皮擦 E01 |
-| B 區 · U_B 小林 | `B` | 可放多件。預設 尺 R01 |
-| C 區 · U_C 小陳 | `C` | 可放多件。預設 計算機 CAL01 |
-| 工作檯 | 工作檯桌面 | 共用暫放，`pick` 的預設目的地 |
-| 交付 | 左交付區、前交付區、右交付區 | 各自獨立、共用暫放 |
+| A 區 · U_A 員工A | A1–A4 | 每格一件。預設 P01 在 A1、E01 在 A4。 |
+| B 區 · U_B 員工B | B1–B4 | 每格一件。預設 CT01 在 B1、LEAD01 在 B2。 |
+| 工作檯 | Workbrench | 共用暫放，`pick` 的預設目的地 |
+| 交付 | Place_L、Place_R | 各自獨立、共用暫放 |
 
-`objects` 的 `location` 可使用 `A`、`B`、`C` 查詢該區所有物品，或用 `交付區` 一起查三個交付區。`place`、`move` 送交付區需明確指定方向，自然語言別名會轉為上表字串；所有 tasks、快照及手臂命令都使用精確位置。`set_home` 必須使用物主所屬的收納區。`users[].storage_zone` 為 `A`、`B`、`C`，或 `null`（未分區的自訂使用者）。聲紋的方向與入站語音 `target_zone` 是說話者觀測，不會自動選出交付區。
+`objects` 的 `location` 可使用 `A`、`B` 查詢該區所有物品，或用 `交付區` 一起查左右交付區。`place`、`move` 送交付區需明確指定方向，自然語言別名會轉為上表字串；所有 tasks、快照及手臂命令都使用精確位置。`set_home` 必須使用物主所屬的收納區。`users[].storage_zone` 為 `A`、`B`，或 `null`（未分區的自訂使用者）。聲紋的方向與入站語音 `target_zone` 是說話者觀測，不會自動選出交付區。
 
 以下為九種 action 的完整請求範例（陣列僅方便展示；每個物件須個別呼叫 Service，沒有批次 API）：
 
@@ -145,22 +144,22 @@ string error
 [
   {"action":"status","item":"","location":"","person":"","text":"查看工作台狀態","user_id":"U_A"},
   {"action":"objects","item":"筆","location":"","person":"@me","text":"我的筆在哪裡","user_id":"U_A"},
-  {"action":"users","item":"","location":"","person":"U_C","text":"查詢 U_C","user_id":"U_A"},
+  {"action":"users","item":"","location":"","person":"U_B","text":"查詢 U_B","user_id":"U_A"},
   {"action":"pick","item":"P01","location":"","person":"@me","text":"幫我拿 P01","user_id":"U_A"},
-  {"action":"place","item":"P01","location":"左交付區","person":"","text":"把 P01 放到左交付區","user_id":"U_A"},
+  {"action":"place","item":"P01","location":"Place_L","person":"","text":"把 P01 放到Place_L","user_id":"U_A"},
   {"action":"restore","item":"P01","location":"","person":"","text":"把 P01 歸位","user_id":"U_A"},
   {"action":"tidy","item":"","location":"","person":"","text":"清理桌面","user_id":"U_A"},
-  {"action":"set_home","item":"尺","location":"B","person":"","text":"把尺的預設位置改為 B","user_id":"U_A"},
-  {"action":"move","item":"P01","location":"A","person":"","text":"將 P01 的位置登記為 A","user_id":"U_A"}
+  {"action":"set_home","item":"立可帶","location":"B3","person":"","text":"把立可帶的預設位置改為 B3","user_id":"U_A"},
+  {"action":"move","item":"P01","location":"A1","person":"","text":"將 P01 的位置登記為 A1","user_id":"U_A"}
 ]
 ```
 
 | action | 成功 result_json 解碼後 | 副作用與限制 |
 | --- | --- | --- |
 | status | objects、users、locations 陣列 | 只讀；可受 item/person 篩選 |
-| objects | objects 陣列；按 location 查時另有 location | 只讀；支援收納區、工作檯和三個交付區 |
+| objects | objects 陣列；按 location 查時另有 location | 只讀；支援收納區、工作檯和兩個交付區 |
 | users | users 陣列 | 只讀，person 篩選 |
-| pick | tasks 陣列或 clarification | 目的地為工作檯桌面；無唯一物品／未知來源可澄清 |
+| pick | tasks 陣列或 clarification | 目的地為Workbrench；無唯一物品／未知來源可澄清 |
 | place | tasks 陣列 | 目的地只能為該物品 home、桌面或交付區，檢查占用 |
 | restore | tasks 陣列 | 單件回 home；location 留空 |
 | tidy | tasks 陣列 | 只整理桌面；全員或 person 篩選；location 留空 |
@@ -178,7 +177,7 @@ string error
 成功 response 的 result_json 是**字串**：
 
 ```json
-{"ok":true,"result_json":"{\"tasks\":[{\"object_id\":\"P01\",\"source_location\":\"A\",\"target_location\":\"工作檯桌面\"}],\"simulated\":true}","error":""}
+{"ok":true,"result_json":"{\"tasks\":[{\"object_id\":\"P01\",\"source_location\":\"A1\",\"target_location\":\"Workbrench\"}],\"simulated\":true}","error":""}
 ```
 
 錯誤與澄清 response：
@@ -194,19 +193,19 @@ string error
 其餘解碼結果範例：
 
 ```json
-{"users":[{"user_id":"U_C","name":"小陳","storage_zone":"C"}]}
+{"users":[{"user_id":"U_B","name":"員工B","storage_zone":"B"}]}
 ```
 
 ```json
-{"location":"A","objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A","home_location":"A"},{"object_id":"E01","name":"橡皮擦","owner":"U_A","location":"A","home_location":"A"}]}
+{"location":"A","objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A1","home_location":"A1"},{"object_id":"E01","name":"橡皮擦","owner":"U_A","location":"A4","home_location":"A4"}]}
 ```
 
 ```json
-{"object_id":"R01","home_location":"B","location":"B"}
+{"object_id":"CT01","home_location":"B3","location":"B1"}
 ```
 
 ```json
-{"object_id":"P01","previous_location":"工作檯桌面","location":"A"}
+{"object_id":"P01","previous_location":"Workbrench","location":"A1"}
 ```
 
 Chat 工具層額外檢查身分、單件、明確意圖與參數長度；直接呼叫 state 不會經過 Chat 的限制，不能把 user_id 當身分驗證。Chat 送往 Service 的 text 通常重組為可驗證的結構化文字，set_home 保留原句；move 額外要求原句含登記／記錄／紀錄。
@@ -215,16 +214,20 @@ Chat 工具層額外檢查身分、單件、明確意圖與參數長度；直接
 
 ```json
 {
-  "objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A","home_location":"A"}],
-  "users":[{"user_id":"U_A","name":"小安","storage_zone":"A"},{"user_id":"U_B","name":"小林","storage_zone":"B"},{"user_id":"U_C","name":"小陳","storage_zone":"C"}],
+  "objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A1","home_location":"A1"}],
+  "users":[{"user_id":"U_A","name":"員工A","storage_zone":"A"},{"user_id":"U_B","name":"員工B","storage_zone":"B"}],
   "locations":[
-    {"location":"A","zone":"A","capacity":null},
-    {"location":"B","zone":"B","capacity":null},
-    {"location":"C","zone":"C","capacity":null},
-    {"location":"工作檯桌面","zone":"工作檯桌面","capacity":null},
-    {"location":"左交付區","zone":"左交付區","capacity":null},
-    {"location":"前交付區","zone":"前交付區","capacity":null},
-    {"location":"右交付區","zone":"右交付區","capacity":null}
+    {"location":"A1","zone":"A","capacity":1},
+    {"location":"A2","zone":"A","capacity":1},
+    {"location":"A3","zone":"A","capacity":1},
+    {"location":"A4","zone":"A","capacity":1},
+    {"location":"B1","zone":"B","capacity":1},
+    {"location":"B2","zone":"B","capacity":1},
+    {"location":"B3","zone":"B","capacity":1},
+    {"location":"B4","zone":"B","capacity":1},
+    {"location":"Workbrench","zone":"Workbrench","capacity":null},
+    {"location":"Place_L","zone":"Place_L","capacity":null},
+    {"location":"Place_R","zone":"Place_R","capacity":null}
   ]
 }
 ```
@@ -235,36 +238,36 @@ Chat 工具層額外檢查身分、單件、明確意圖與參數長度；直接
 
 ### 交付傳輸範例
 
-以下以資料庫副本內的 P01 位於 A 為例。對話入口可在 8767 建立 `U_A` 的會話，提交「把我的筆放到右交付區」。若整合端自行呼叫 Inventory 規劃，請依序處理下列資料；同一筆搬運只由一個派送端負責。
+以下以資料庫副本內的 P01 位於 A1 為例。對話入口可在 8767 建立 `U_A` 的會話，提交「把我的筆放到Place_R」。若整合端自行呼叫 Inventory 規劃，請依序處理下列資料；同一筆搬運只由一個派送端負責。
 
 1. 呼叫 `/project_a/workbench/inventory`。中文位置須送 UTF-8；查詢用的集合 `交付區` 不能用作搬運目的地。
 
    ```json
-   {"action":"place","item":"P01","location":"右交付區","person":"","text":"把 P01 放到右交付區","user_id":"U_A"}
+   {"action":"place","item":"P01","location":"Place_R","person":"","text":"把 P01 放到Place_R","user_id":"U_A"}
    ```
 
    `ok=true` 後再將 `result_json` 解碼。3D 連動模式的規劃如下。
 
    ```json
-   {"tasks":[{"object_id":"P01","source_location":"A","target_location":"右交付區"}],"arm_backend":"v1_sim"}
+   {"tasks":[{"object_id":"P01","source_location":"A1","target_location":"Place_R"}],"arm_backend":"v1_sim"}
    ```
 
 2. 確認手臂心跳為 `IDLE` 且夾爪空，將每件任務發布到 `/project_a/arm/v1/command`。範例的 `sent_at` 要換成送出當下的 Unix 秒，新的動作使用新 `request_id`。
 
    ```json
-   {"schema_version":"1.0","request_id":"delivery-001","command":"handover","sent_at":1795392000.0,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A","target_location":"右交付區"}
+   {"schema_version":"1.0","request_id":"delivery-001","command":"handover","sent_at":1795392000.0,"timeout_sec":90,"user_id":"U_A","object_id":"P01","source_location":"A1","target_location":"Place_R"}
    ```
 
 3. 訂閱 `/project_a/arm/v1/event` 取得接受、拒絕和搬運里程碑。state 在 `pick_completed` 把目前位置記成 `GRIPPER`，並在放置事件回報 `verified=true` 後寫入指定交付區。
 
    ```json
-   {"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"delivery-001","seq":16,"timestamp":1795392015.0,"simulated":true,"event":"place_completed","state":"BUSY","phase":"VERIFYING_PLACE","object_id":"P01","target_location":"右交付區","verified":true,"terminal":false}
+   {"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"delivery-001","seq":16,"timestamp":1795392015.0,"simulated":true,"event":"place_completed","state":"BUSY","phase":"VERIFYING_PLACE","object_id":"P01","target_location":"Place_R","verified":true,"terminal":false}
    ```
 
 4. 等待 `/project_a/workbench/arm_result` 的同一 `boot_id` 和 `request_id`。整筆交付成功須有 `terminal=true`、`execution="completed"`，且 `database_location` 等於請求的目的地。
 
    ```json
-   {"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"delivery-001","simulated":true,"terminal":true,"execution":"completed","outcome":"SUCCEEDED","error":null,"database_location":"右交付區","milestone":"task_completed","physical_completion":false}
+   {"schema_version":"1.0","boot_id":"simulator-boot-uuid","request_id":"delivery-001","simulated":true,"terminal":true,"execution":"completed","outcome":"SUCCEEDED","error":null,"database_location":"Place_R","milestone":"task_completed","physical_completion":false}
    ```
 
 目前 3D 連動回執固定 `simulated=true`。手臂拒絕請求時看 v1 `rejected` 事件；資料庫端可能回 `failed`、`tracking_error` 或 `uncertain`。逾時或回執遺失時先核對心跳和 Inventory 位置，避免以新 ID 重送未確認任務。既有 `GRIPPER` 或 `UNKNOWN` 位置是追蹤狀態，不能當作搬運目的地。
@@ -272,10 +275,10 @@ Chat 工具層額外檢查身分、單件、明確意圖與參數長度；直接
 ### 舊版 arm/command
 
 ```json
-{"utterance_id":"demo-001","task_id":"task-uuid","user_id":"U_A","api":"place_object","args":{"object_id":"P01","source_location":"A","target_location":"前交付區"}}
+{"utterance_id":"demo-001","task_id":"task-uuid","user_id":"U_A","api":"place_object","args":{"object_id":"P01","source_location":"A1","target_location":"Place_L"}}
 ```
 
-外層欄位均由發布端產生，args 三個欄位皆為 string。api 只有 place_object、return_object：pick/place 送工作檯桌面或左、前、右任一交付區用 place_object，其餘歸位用 return_object。每件物品一筆，沒有批次 ID、姿態、速度、座標、超時或取消欄位。
+外層欄位均由發布端產生，args 三個欄位皆為 string。api 只有 place_object、return_object：pick/place 送Workbrench或左、前、右任一交付區用 place_object，其餘歸位用 return_object。每件物品一筆，沒有批次 ID、姿態、速度、座標、超時或取消欄位。
 
 手臂端需自行把位置名稱對應到校正座標。task_id 為 UUID5，應當作 opaque ID 去重：舊 Agent 種子含 action/utterance/object；Chat 另含 target_location，兩版本不可自行重算後互相比較。去重紀錄須由執行器自行實作，目前尚無執行器。
 
@@ -286,7 +289,7 @@ Chat 工具層額外檢查身分、單件、明確意圖與參數長度；直接
 語音命令：
 
 ```json
-{"utterance_id":"demo-001","text":"筆在 A。"}
+{"utterance_id":"demo-001","text":"筆在 A1。"}
 ```
 
 speaker 必須收到非空 text；utterance_id 用於日誌，無完成回覆 Topic、取消或去重協定。Jarvis 自己的語音使用內部播放流程，不經此 Topic；Chat 只有 ROS agent/input 輪次發布此命令。
@@ -294,7 +297,7 @@ speaker 必須收到非空 text；utterance_id 用於日誌，無完成回覆 To
 舊 Agent 結果（不同狀態欄位不同）：
 
 ```json
-{"utterance_id":"demo-001","status":"ok","tool":"objects","result":{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A","home_location":"A"}]},"message":"筆在 A。"}
+{"utterance_id":"demo-001","status":"ok","tool":"objects","result":{"objects":[{"object_id":"P01","name":"筆","owner":"U_A","location":"A1","home_location":"A1"}]},"message":"筆在 A1。"}
 ```
 
 ```json
@@ -308,7 +311,7 @@ speaker 必須收到非空 text；utterance_id 用於日誌，無完成回覆 To
 Chat 已執行輪次的結果（**沒有 result 欄位，也沒有固定 error 欄位**）：
 
 ```json
-{"utterance_id":"demo-001","session_id":"session-uuid","turn_id":"turn-uuid","status":"ok","tool":"chat","message":"筆在 A。"}
+{"utterance_id":"demo-001","session_id":"session-uuid","turn_id":"turn-uuid","status":"ok","tool":"chat","message":"筆在 A1。"}
 ```
 
 Chat 處理失敗時同一結構 status=error，message 是錯誤文字；收到輸入時即拒絕則是：
@@ -374,7 +377,7 @@ action_result 的 result 在 Inventory 解碼結果上附加：
 3D 模式的 `remaining` 是尚無項目結果的任務數。已回報 `unavailable`、`rejected` 或 `uncertain` 的項目詳見 `receipts`。判定成功請讀 `execution`，單看 `remaining=0` 無法分辨成功與失敗。
 
 ```json
-{"tasks":[{"object_id":"P01","source_location":"A","target_location":"工作檯桌面"}],"simulated":true,"execution":"simulated","physical_completion":false}
+{"tasks":[{"object_id":"P01","source_location":"A1","target_location":"Workbrench"}],"simulated":true,"execution":"simulated","physical_completion":false}
 ```
 
 ## 10. admin HTTP：8765 全部端點
@@ -392,13 +395,15 @@ action_result 的 result 在 Inventory 解碼結果上附加：
 | GET /api/voice-detect/devices | 無 | 200 `{"devices":[...]}` |
 | POST /api/voice-detect | 第 4 節的設定 JSON | 200 套用後的設定 |
 | POST /api/speaker-source | `{"source":"voice_detect"}` | 200 目前聲紋來源 |
+| GET /api/tts | 無 | 200 TTS 設定、精選男聲預設與 Kokoro 模型狀態 |
+| POST /api/tts | `{"action":"save","settings":{...}}` / `{"action":"reset"}` / `{"action":"preview","text":"..."}` / `{"action":"speak_device","text":"..."}` | 200 JSON 狀態，或 `preview` 回傳 `audio/wav` 試聽音檔 |
 | GET /logs/{node} | 無 | 200 text/plain 目前日誌 |
 
-`node` 可用 state、chat、agent、monitor、mock_speech、microphone、speaker、mock_speaker、voice_detect、arm_sim。`action` 為 start 或 stop。state 的 mode 為 arm_simulation、simulation、normal，API 省略時為 simulation（網頁預設 arm_simulation）。chat 啟動接受選填 bool `use_speaker_identity`（預設 false），report 的 mode 為 manual 或 speaker，重啟後可切換。實際聲紋與模擬聲紋互斥。主控台可停止自己啟動的子程序。
+`node` 可用 state、chat、agent、monitor、mock_speech、microphone、speaker、mock_speaker、voice_detect、arm_sim。`action` 為 start 或 stop。state 的 mode 為 arm_simulation、simulation、normal，API 省略時為 simulation（網頁預設 arm_simulation）。chat 啟動接受選填 bool `use_speaker_identity`（預設 false），report 的 mode 為 manual 或 speaker。執行中可用 `/api/speaker-source` 更新下一輪來源。實際聲紋與模擬聲紋互斥。主控台可停止自己啟動的子程序。
 
 record 的 user_id 預設空，須先由 admin 啟動 microphone 並等到 ready；不適用 Jarvis 的連續語音。send 要求 mock_speech 與 agent/input 有訂閱者；回覆不代表模型處理完成，需以 utterance_id 比對 results。
 
-GET /api/state 範例（nodes 只展示一項；實際包含上述全部九項）：
+GET /api/state 範例（nodes 只展示一項；實際包含上述全部十項）：
 
 ```json
 {
@@ -426,16 +431,20 @@ snapshot 收到後為第 6 節物件；received 為帶時區 ISO 字串；result
 | 方法／路徑 | Request JSON／參數 | 成功 HTTP／回覆 |
 | --- | --- | --- |
 | GET / | 無 | 200 HTML |
-| POST /api/session | {"user_id":"U_C"} | 200 {"session_id":"session-uuid"} |
+| POST /api/session | {"user_id":"U_B"} | 200 {"session_id":"session-uuid"} |
 | POST /api/chat | {"session_id":"session-uuid","text":"我的筆在哪裡？","think":false} | 202 {"turn_id":"turn-uuid"} |
-| POST /api/identity | `{"session_id":"session-uuid","bypass_speaker_identity":true,"user_id":"U_C"}` | 200 身分設定，詳見第 13 節 |
+| POST /api/identity | `{"session_id":"session-uuid","bypass_speaker_identity":true,"user_id":"U_B"}` | 200 身分設定，詳見第 13 節 |
 | GET /api/state?session_id=session-uuid | query string 必填 | 200 會話快照 |
 | GET /api/voice/devices | 無 | 200，devices 及 warnings |
+| GET /api/tts | 無 | 200 TTS 設定、男聲預設清單、Kokoro 模型與 worker 狀態 |
+| POST /api/tts | `{"action":"save","settings":{...}}` / `{"action":"reset"}` / `{"action":"preview","text":"..."}` | 200 JSON 狀態，或 `preview` 回傳 `audio/wav` 二進位試聽音檔 |
 | POST /api/voice | {"session_id":"session-uuid","action":"start","think":false,"wake_name":"Jarvis","wake_threshold":0.25,"microphone":"pulse:RDPSource"} | 200 {"ok":true} |
 | POST /api/voice | {"session_id":"session-uuid","action":"wake"} | 200 {"ok":true} |
 | POST /api/voice | {"session_id":"session-uuid","action":"stop"} | 200 {"ok":true} |
 
 session 的 user_id 選填、≤64 字元。chat 的 text 必填 1–2000 字元，think 選填 bool，預設 false。voice start 的 wake_name 預設 Jarvis、3–40 字元、最多四個英文單字。wake_threshold 可省略以採環境設定（預設 0.25），數字 0.01–0.99。`microphone` 選填清單回傳的 ID，格式為 `pulse:<來源>`、`wasapi:<裝置編號>` 或空字串（沿用環境預設）。手動 wake 只允許該語音會話 waiting_wake 狀態，stop 設定停止旗標，需輪詢到 active=false。
+
+語音啟用成功後，該會話的 `assistant_name` 採用請求的 `wake_name`。停用麥克風後，同一會話仍沿用已套用的名字。新會話預設 Jarvis。`turns[].assistant_name` 記錄每輪當時的名字，`actor` 記錄使用者 ID。
 
 會話最多 32 個，滿時淘汰未忙碌且非目前語音會話者。錯誤格式 `{"error":"說明"}`；POST 參數／忙碌／不存在會話通常 400；GET 找不到會話為 404；來源限制 403；未知路徑 404。無 WebSocket／SSE，前端輪詢快照。
 
@@ -443,11 +452,11 @@ session 的 user_id 選填、≤64 字元。chat 的 text 必填 1–2000 字元
 
 ```json
 {
-  "session_id":"session-uuid","model":"qwen3.5:4b","actor":"U_A",
+  "session_id":"session-uuid","model":"qwen3.5:4b","actor":"U_A","assistant_name":"Jarvis",
   "busy":false,"phase":"idle","service_ready":true,
   "bypass_speaker_identity":false,"identity_source":"manual",
   "speaker_observation":null,"speaker_diagnostics":{"status":"unavailable"},
-  "turns":[{"turn_id":"turn-uuid","user":"我的筆在哪裡？","content":"筆在 A。","thinking":"","error":"","speaker_context":null,"actor":"U_A","identity_source":"manual","final":"筆在 A。"}],
+  "turns":[{"turn_id":"turn-uuid","user":"我的筆在哪裡？","content":"筆在 A1。","thinking":"","error":"","speaker_context":null,"actor":"U_A","assistant_name":"Jarvis","identity_source":"manual","final":"筆在 A1。"}],
   "events":[],
   "voice":{"active":false,"phase":"off","text":"","error":""}
 }
@@ -455,7 +464,7 @@ session 的 user_id 選填、≤64 字元。chat 的 text 必填 1–2000 字元
 
 turns 最多 20 筆、events 最多 300 筆。final 成功才加入；error 為失敗字串。content 是模型逐段累加，可能包含多次模型往返；顯示最終答案優先用 final。聲紋模式下 turns[].speaker_context 是第 4 節觀測，turns[].actor 才是當輪身分；頂層 actor 仍為建立會話的手動值。busy=false 不保證成功，須同時檢查目標 turn_id 的 error/final。
 
-voice.phase 包含 off、other_session、loading_asr、ready、wake_ready、waiting_wake、awakened、listening、recording、recognizing、transcript、empty、processing、notice、progress_speech、speaking_final、interrupted、idle_timeout、task_finished、error（以實際事件為準）。voice 可能另有 text、error、device、model、duration_ms、keyword、spoken_text 及 diagnostics 等累積欄位；舊欄位可能保留，不應將其存在視為當前階段事件。
+voice.phase 包含 off、other_session、loading_asr、ready、wake_ready、waiting_wake、awakened、listening、recording、recognizing、transcript、empty、processing、notice、progress_speech、speaking_final、interrupted、interruption_reply、idle_timeout、task_finished、error（以實際事件為準）。最終播報可打斷時為 `phase=speaking_final` 且 `interruptible=true`，介面使用 `voice.wake_name` 顯示喚醒詞。`interruption_reply` 播放 `spoken_text="怎麼了？"`，完成後進入 `listening`。voice 可能另有 text、error、device、model、duration_ms、keyword、spoken_text 及 diagnostics 等累積欄位；請搭配 phase 判讀。
 
 ## 12. 內部音訊與模型協定（維護／替換模組用）
 
@@ -491,10 +500,14 @@ stdin 支援以下請求（每行一筆）：
 ```
 
 ```json
+{"op":"listen","timeout":15,"use_wake_buffer":false}
+```
+
+```json
 {"op":"listen","wav":"/absolute/path/test.wav"}
 ```
 
-wake.enabled 可設 false 關閉 KWS；listen.timeout 單位秒，worker 預設 30，VoiceLoop 通常取剩餘閒置時間與 15 秒較小值。wav 是內部測試檔案入口，不是 HTTP 上傳。沒有正式 stop JSON op，父程序管理 worker 生命週期。
+wake.enabled 可設 false 關閉 KWS；listen.timeout 單位秒，worker 預設 30，VoiceLoop 通常取剩餘閒置時間與 15 秒較小值。`use_wake_buffer` 預設 true，打斷提示播完後設為 false，從當下開始收音。wav 是內部測試檔案入口，父程序管理 worker 生命週期。
 
 stdout 事件：
 
@@ -515,7 +528,7 @@ stdout 事件：
 
 telemetry 約每 0.5 秒，confidence 目前 null，不可當作聲紋置信度；last_hit 為最近喚醒 Unix 時間。VoiceLoop 把 telemetry 存成 HTTP voice.diagnostics，另加 age_seconds，不逐筆發 trace。其他狀態經 voice_event 轉成 kind=voice_階段。
 
-VoiceLoop 的 TTS 子程序 stdin 為 `{"text":"回答","path":"Windows WAV 路徑"}`，Windows 產生 WAV 後由 WSLg paplay 播放；這是內部協定，不是 speech/command 的新版本。
+VoiceLoop 與獨立 `speaker` 節點透過 `jarvis_tts.TtsSynthesizer` 管理常駐 `jarvis_tts_worker.py`（stdin 每行 `{"id":1,"text":"...","path":"/tmp/raw.wav","speaker_id":58,"speed":1.25}`，stdout 回傳 `{"id":1,"ok":true,"sample_rate":24000,"duration":...}`），經 `ffmpeg loudnorm` 響度正規化後交由 WSLg 的 `paplay` 播放；無模型時備援呼叫 Windows WinRT／SAPI 合成子程序（stdin 為 `{"text":"回答","path":"Windows WAV 路徑","speed":1.25}`）。這項內部協定獨立於 ROS 的 `speech/command`。工作樹中的 Kokoro 合成與 Windows 備援入口見 [現行配置與程式索引](CURRENT_WORKSPACE.md#內部模組腳本與資料)。
 
 ### 12.3 Chat → Ollama HTTP
 
@@ -553,10 +566,10 @@ VoiceLoop 的 TTS 子程序 stdin 為 `{"text":"回答","path":"Windows WAV 路�
 `POST http://localhost:8767/api/identity`，沿用 Chat 同源限制及 application/json：
 
 ```json
-{"session_id":"existing-session-id","bypass_speaker_identity":true,"user_id":"U_C"}
+{"session_id":"existing-session-id","bypass_speaker_identity":true,"user_id":"U_B"}
 ```
 
-啟用時 user_id 必須存在於 Inventory users；停用可省略 user_id。成功 200 回 `{"ok":true,"bypass_speaker_identity":true,"user_id":"U_C"}`；停用回 user_id=null。格式錯誤、未知使用者、會話忙碌或不存在回 400。Inventory 離線／逾時回 503，開關不生效。
+啟用時 user_id 必須存在於 Inventory users；停用可省略 user_id。成功 200 回 `{"ok":true,"bypass_speaker_identity":true,"user_id":"U_B"}`；停用回 user_id=null。格式錯誤、未知使用者、會話忙碌或不存在回 400。Inventory 離線／逾時回 503，開關不生效。
 
 開關只作用於指定會話；預設 false。生效後跳過 speaker_identity，使用指定手動 actor；切換來源或覆寫使用者會清除模型歷史，不重送舊任務。GET /api/state 新增 bypass_speaker_identity 與 identity_source（manual／speaker／manual_override）；turns[].identity_source 記錄提交當時來源。口述身分成功時 trace 增加 identity_resolved；因缺少身分停止工具循環時增加 identity_required。查詢工具回覆的 arm 限於 online、state、phase、held_object、active_request_id、progress、error，避免把過去故障當作當前狀態。
 
@@ -564,7 +577,7 @@ VoiceLoop 的 TTS 子程序 stdin 為 `{"text":"回答","path":"Windows WAV 路�
 | --- | --- |
 | admin | port=8765、chat_port=8767、arm_port=8768 |
 | arm_sim | port=8768、accept_legacy=false；詳細 API 見 ARM_API_V1.md |
-| chat | model=PROJECT_A_CHAT_MODEL 或 qwen3.5:4b、port=8767、use_speaker_identity=false |
+| chat | model=PROJECT_A_CHAT_MODEL 或 qwen3.5:4b、port=8767、speaker_source=manual，舊參數 use_speaker_identity=true 時預設為 auto |
 | agent | model=PROJECT_A_MODEL 或 qwen3:4b |
 | state | db_path=PROJECT_A_DB 或 /mnt/d/Robotics/project_a_ws/data/workbench.sqlite3、simulate_motion=false、arm_tracking=false；後兩者不可同時 true |
 | microphone | seconds=5（1–30）、source=RDPSource、user_id=""、wav=""、web_control=false |
@@ -608,4 +621,4 @@ ros2 topic echo /project_a/workbench/state --qos-durability transient_local
 - [agent_node.py](../src/project_a_llm/project_a_llm/agent_node.py)、[admin_node.py](../src/project_a_llm/project_a_llm/admin_node.py)
 - [mock_speaker_node.py](../src/project_a_llm/project_a_llm/mock_speaker_node.py)、[speaker_identity.py](../src/project_a_llm/project_a_llm/speaker_identity.py)
 - [microphone_node.py](../src/project_a_llm/project_a_llm/microphone_node.py)、[speaker_node.py](../src/project_a_llm/project_a_llm/speaker_node.py)、[mock_speech.py](../src/project_a_llm/project_a_llm/mock_speech.py)
-- [chat_voice.py](../src/project_a_llm/project_a_llm/chat_voice.py)、[chat_audio_worker.py](../src/project_a_llm/project_a_llm/chat_audio_worker.py)
+- [chat_voice.py](../src/project_a_llm/project_a_llm/chat_voice.py)、[chat_audio_worker.py](../src/project_a_llm/project_a_llm/chat_audio_worker.py)、[jarvis_tts.py](../src/project_a_llm/project_a_llm/jarvis_tts.py)、[jarvis_tts_worker.py](../src/project_a_llm/project_a_llm/jarvis_tts_worker.py)

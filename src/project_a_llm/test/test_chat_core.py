@@ -118,8 +118,8 @@ def test_clear_delivery_request_executes_before_model_guesses_source():
         executed.append((args, actor))
         return dict(execution="simulated_completed", receipts=[])
 
-    run_turn(Model(), [], "請把我的計算機拿到右交付區。", "U_C", False, tool, lambda *a, **k: None)
-    assert executed == [(dict(action="place", item="計算機", location="右交付區", person="@me"), "U_C")]
+    run_turn(Model(), [], "請把我的筆芯盒拿到右交付區。", "U_B", False, tool, lambda *a, **k: None)
+    assert executed == [(dict(action="place", item="筆芯盒", location="Place_R", person="@me"), "U_B")]
 
 
 def test_generic_delivery_asks_for_a_direction():
@@ -127,4 +127,26 @@ def test_generic_delivery_asks_for_a_direction():
         pytest.fail("ambiguous destination reached Inventory")
 
     result = run_turn(None, [], "把筆送到交付區。", "U_A", False, unexpected, lambda *a, **k: None)
-    assert result[-1]["content"] == "請問要送到左交付區、前交付區，還是右交付區？"
+    assert result[-1]["content"] == "請問要送到左交付區還是右交付區？"
+
+
+@pytest.mark.parametrize(("actor", "name"), [("U_A", "Jarvis"), ("U_B", "Computer")])
+def test_assistant_name_comes_from_wake_word(actor, name):
+    def unexpected(*args):
+        pytest.fail("A name question does not need tools")
+
+    reply = run_turn(None, [], "請問你叫什麼名字？", actor, False, unexpected, unexpected,
+                     voice=True, assistant_name=name)
+    assert reply[-1]["content"] == f"我是 {name}，你的智慧工作台助理。"
+
+
+def test_chatter_does_not_use_user_account_as_assistant_name():
+    class Model:
+        def stream(self, messages, *args):
+            assert "助理是 Computer" in messages[0]["content"]
+            assert "本輪使用者 user_id：U_A" in messages[0]["content"]
+            return dict(role="assistant", content="你好！我是員工A，歡迎。你可以說「我是員工A」。")
+
+    reply = run_turn(Model(), [], "啦啦啦。", "U_A", False, None, lambda *a, **k: None,
+                     voice=True, assistant_name="Computer")
+    assert reply[-1]["content"] == "你好！我是 Computer，歡迎。你可以說「我是員工A」。"

@@ -2,50 +2,93 @@
 import re
 from unicodedata import normalize
 
+from project_a_arm_node.protocol import (
+    DEFAULT_INVENTORY, DEFAULT_USERS, DELIVERY_LOCATIONS, LEGACY_POSITION_ALIASES, LOCATION_ROWS,
+    STORAGE_SLOTS, STORAGE_ZONES, VALID_LOCATIONS, WORKTOP,
+)
 
-STORAGE_ZONES = ("A", "B", "C")
-LEGACY_STORAGE_LOCATIONS = {f"{zone}{slot}": zone for zone in STORAGE_ZONES for slot in (1, 2)}
-WORKTOP = "工作檯桌面"
+RETIRED_USER_ID = "U_C"
 DELIVERY_GROUP = "交付區"
-DELIVERY_LOCATIONS = tuple(f"{side}交付區" for side in "左前右")
 TEMPORARY_LOCATIONS = (WORKTOP, *DELIVERY_LOCATIONS)
-LOCATION_ROWS = tuple(
-    (location, location, None) for location in (*STORAGE_ZONES, *TEMPORARY_LOCATIONS)
+DEMO_USERS = DEFAULT_USERS
+DEMO_OBJECTS = DEFAULT_INVENTORY
+QUERY_LOCATION_IDS = ("", *VALID_LOCATIONS, *STORAGE_ZONES, DELIVERY_GROUP)
+ACTION_LOCATION_IDS = ("", *VALID_LOCATIONS)
+_left, _right = DELIVERY_LOCATIONS
+_shelves = "；".join(
+    f"{zone} 區：" + "、".join(slot for slot in STORAGE_SLOTS if slot.startswith(zone))
+    for zone in STORAGE_ZONES
 )
-DEMO_USERS = (("U_A", "小安", "A"), ("U_B", "小林", "B"), ("U_C", "小陳", "C"))
-DEMO_OBJECTS = (
-    ("P01", "筆", "U_A", "A"), ("E01", "橡皮擦", "U_A", "A"),
-    ("R01", "尺", "U_B", "B"), ("CAL01", "計算機", "U_C", "C"),
+_defaults = "、".join(f"{name}（{obj}，原始格 {home}）" for obj, name, _, home in DEMO_OBJECTS)
+MODEL_WORKBENCH_CONTEXT = (
+    f"工作台的單件收納格為 {_shelves}。桌面 ID 是 {WORKTOP}，"
+    f"左交付區是 {_left}，右交付區是 {_right}。"
+    f"{'、'.join(STORAGE_ZONES)} 和「{DELIVERY_GROUP}」是查詢群組。"
+    f"初始化的預設物品為 {_defaults}。這些是示範初始值；目前物品、現址、擁有者及 home_location 以本輪 Inventory 查詢結果為準。"
 )
 
-DELIVERY_PATTERN = r"[左前右](?:側|邊|方)?(?:的)?交付區|交付區?[（(]?[左前右][）)]?"
+SPOKEN_SIDE_ALIASES = {
+    "左": "左交付區", "左邊": "左交付區", "左側": "左交付區", "左方": "左交付區", "左交付": "左交付區",
+    "前": "前交付區", "前面": "前交付區", "前方": "前交付區", "正前方": "前交付區", "前交付": "前交付區",
+    "右": "右交付區", "右邊": "右交付區", "右側": "右交付區", "右方": "右交付區", "右交付": "右交付區",
+}
+
+DELIVERY_PATTERN = (
+    r"(?i:Place_[LR])|"
+    r"[左前右](?:側|邊|方)?(?:的)?交付區?|"
+    r"交付區?[（(]?[左前右](?:側|邊|方)?[）)]?|"
+    r"(?:左邊|左側|左方|前面|前方|正前方|右邊|右側|右方)"
+)
 DELIVERY_MENTION = re.compile(DELIVERY_PATTERN + r"|交付區")
-DELIVERY_DESTINATION = re.compile(rf"(?:到|送去|拿去|放在|放去|至)({DELIVERY_MENTION.pattern})")
-STORAGE_PATTERN = r"(?:工具箱|工具盒)?[ABCＡＢＣ](?:\s*(?:區|工具箱|工具盒))?(?![A-ZＡ-Ｚ0-9０-９])"
-LOCATION_PATTERN = rf"{DELIVERY_PATTERN}|交付區|{STORAGE_PATTERN}|工作[檯台](?:桌面|上)?|桌面上?|桌上"
+DELIVERY_DESTINATION = re.compile(
+    rf"(?:放到|放在|放去|放進|放|送到|送去|送至|送|拿到|拿去|拿至|移到|移去|搬到|搬去|擺在|擺到|交到|到|至)({DELIVERY_MENTION.pattern})"
+)
+STORAGE_PATTERN = r"(?:工具箱|工具盒)?[ABＡＢ](?:\s*[1-4１-４]|\s*(?:區|工具箱|工具盒))?(?![A-ZＡ-Ｚ0-9０-９])"
+LOCATION_PATTERN = rf"{DELIVERY_PATTERN}|交付區|{STORAGE_PATTERN}|(?i:Workbrench)|工作[檯台](?:桌面|上)?|桌面上?|桌上"
+BY_CASE = {name.upper(): name for name in VALID_LOCATIONS}
 
 
 def lookup_scope(value):
     """Normalize a spoken location or query group."""
     key = re.sub(r"\s+", "", normalize("NFKC", value)).upper()
+    if key in BY_CASE:
+        return BY_CASE[key]
+    if key in LEGACY_POSITION_ALIASES:
+        return LEGACY_POSITION_ALIASES[key]
     if key in ("桌上", "桌面", "桌面上", "工作台", "工作檯", "工作台上",
                "工作檯上", "工作台桌面", WORKTOP):
         return WORKTOP
+    if key in SPOKEN_SIDE_ALIASES:
+        side = SPOKEN_SIDE_ALIASES[key]
+        return LEGACY_POSITION_ALIASES.get(side, side)
     if re.fullmatch(DELIVERY_PATTERN, key):
-        return next(side for side in "左前右" if side in key) + DELIVERY_GROUP
-    match = re.fullmatch(r"(?:工具箱|工具盒)?([ABC])(?:區|工具箱|工具盒)?", key)
+        side = next(side for side in "左前右" if side in key) + DELIVERY_GROUP
+        return LEGACY_POSITION_ALIASES.get(side, side)
+    slot = re.fullmatch(r"(?:工具箱|工具盒)?([AB][1-4])", key)
+    if slot:
+        return slot[1]
+    match = re.fullmatch(r"(?:工具箱|工具盒)?([AB])(?:區|工具箱|工具盒)?", key)
     return match[1] if match else key
 
 
 def delivery_mentions(text):
     """Return canonical delivery locations mentioned in the utterance."""
-    return {lookup_scope(match[0]) for match in DELIVERY_MENTION.finditer(re.sub(r"\s+", "", text))}
+    compact = re.sub(r"\s+", "", text)
+    found = {lookup_scope(match[0]) for match in DELIVERY_MENTION.finditer(compact)}
+    if not found and re.fullmatch(r"(?:送到|放到|拿到|去|選)?([左前右])(?:邊|側|方)?[。！!？?]*", compact):
+        side = re.fullmatch(r"(?:送到|放到|拿到|去|選)?([左前右])(?:邊|側|方)?[。！!？?]*", compact).group(1)
+        found.add(lookup_scope(side + DELIVERY_GROUP))
+    return found
 
 
 def require_delivery_direction(target, text):
     """Reject generic, missing or conflicting delivery directions."""
-    destinations = {lookup_scope(match[1]) for match in
-                    DELIVERY_DESTINATION.finditer(re.sub(r"\s+", "", text))}
-    if (target == DELIVERY_GROUP or destinations and destinations != {target} or
-            target in DELIVERY_LOCATIONS and not destinations and delivery_mentions(text) != {target}):
-        raise ValueError("請明確指定左交付區、前交付區或右交付區。")
+    compact = re.sub(r"\s+", "", text)
+    destinations = {lookup_scope(match[1]) for match in DELIVERY_DESTINATION.finditer(compact)}
+    mentions = delivery_mentions(compact)
+    if (
+        target in (DELIVERY_GROUP, "前交付區") or "前交付區" in mentions
+        or (destinations and destinations != {target})
+        or (target in DELIVERY_LOCATIONS and not destinations and mentions != {target})
+    ):
+        raise ValueError("請明確指定左交付區（Place_L）或右交付區（Place_R）。")
